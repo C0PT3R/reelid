@@ -69,6 +69,9 @@ type Details struct {
 
 // Episode is one episode of a season on TMDB.
 type Episode struct {
+	// ID is TMDB's ID of the episode itself, whatever its place in any
+	// order.
+	ID      int
 	Number  int
 	Runtime int // in minutes; 0 when TMDB doesn't say
 	// Name is its name (in English, TMDB's default); AirDate when it was
@@ -113,6 +116,8 @@ type OrderSeason struct {
 // Placed is an episode as an order lists it: its place in TMDB's default
 // order, its length and name.
 type Placed struct {
+	// ID is TMDB's ID of the episode (0 when not known).
+	ID             int
 	Season, Number int
 	Runtime        int
 	Name, AirDate  string

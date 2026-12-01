@@ -50,6 +50,9 @@ type Query struct {
 	// Runtime is a film's length in seconds; Lengths a series' episodes'.
 	Runtime float64
 	Lengths map[Episode]float64
+	// EpisodeNames are, for a series, the names its file names give their
+	// episodes, by the season and number the paths write.
+	EpisodeNames map[Episode]string
 }
 
 // Confidence says how sure a match is.
@@ -122,9 +125,15 @@ const (
 	yearNearScore = 12  // one year off
 	yearOffScore  = -20 // further off
 	fitScore      = 15  // the seasons and episodes on disk are TMDB's
-	overScore     = -10 // an episode number beyond TMDB's count
-	misfitScore   = -25 // a season TMDB doesn't have
-	otherKind     = -15 // the other kind than the paths said
+	// episodeNamesScore: the episodes' names on disk are TMDB's (most of
+	// those compared), nearly a proof of the series.
+	episodeNamesScore = 40
+	// episodeNamesWeighed: how many series candidates at most are
+	// compared by their episodes' names.
+	episodeNamesWeighed = 20
+	overScore           = -10 // an episode number beyond TMDB's count
+	misfitScore         = -25 // a season TMDB doesn't have
+	otherKind           = -15 // the other kind than the paths said
 )
 
 // The search's limits: how many results are weighed closely (their
@@ -183,7 +192,100 @@ func Match(ctx context.Context, src tmdb.Source, q Query) (Result, error) {
 		cands = append(cands, more...)
 		sortCandidates(cands)
 	}
-	return decide(cands), nil
+	r := decide(cands)
+	// Unsure, or sure of a name that only nearly fits, and the files name
+	// their episodes: the names TMDB gives each candidate's episodes tell
+	// them apart (a series named after another, a wrong ID tag).
+	if (r.Confidence != Sure || r.Best != nil && r.Best.nameSim < 0.9) && len(q.EpisodeNames) >= 2 {
+		changed, err := episodeNames(ctx, src, q, cands)
+		if err != nil {
+			return Result{}, err
+		}
+		if changed {
+			sortCandidates(cands)
+			r = decide(cands)
+		}
+	}
+	return r, nil
+}
+
+// episodeNames weighs the series candidates (those the year fits first,
+// at most episodeNamesWeighed) by their episodes' names: when most of the names on disk
+// (in at most two seasons, those naming most) are among TMDB's names for
+// that season, that series gains episodeNamesScore. It says whether one
+// did.
+func episodeNames(ctx context.Context, src tmdb.Source, q Query, cands []Candidate) (bool, error) {
+	bySeason := map[int][]string{}
+	for e, name := range q.EpisodeNames {
+		if k := episodeKey(name); len(k) >= 3 && !genericEpisodeName(k) {
+			bySeason[e.Season] = append(bySeason[e.Season], k)
+		}
+	}
+	seasons := slices.Collect(maps.Keys(bySeason))
+	slices.SortFunc(seasons, func(a, b int) int {
+		if d := len(bySeason[b]) - len(bySeason[a]); d != 0 {
+			return d
+		}
+		return a - b
+	})
+	if len(seasons) > 2 {
+		seasons = seasons[:2]
+	}
+	// The series candidates compared: those the year fits first (a long
+	// name can rank the right one low), at most episodeNamesWeighed.
+	var order []int
+	for i, c := range cands {
+		if c.Kind == tmdb.TV {
+			order = append(order, i)
+		}
+	}
+	yearFits := func(c Candidate) bool {
+		return slices.ContainsFunc(c.Why, func(w string) bool { return strings.HasPrefix(w, "year") && !strings.Contains(w, "off") })
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		ya, yb := yearFits(cands[a]), yearFits(cands[b])
+		switch {
+		case ya && !yb:
+			return -1
+		case yb && !ya:
+			return 1
+		}
+		return 0
+	})
+	if len(order) > episodeNamesWeighed {
+		order = order[:episodeNamesWeighed]
+	}
+	changed := false
+	for _, i := range order {
+		c := &cands[i]
+		named, compared := 0, 0
+		for _, s := range seasons {
+			eps, err := src.Season(ctx, c.ID, s)
+			if errors.Is(err, tmdb.ErrNotFound) {
+				compared += len(bySeason[s])
+				continue
+			}
+			if err != nil {
+				return false, err
+			}
+			theirs := map[string]bool{}
+			for _, e := range eps {
+				theirs[episodeKey(e.Name)] = true
+			}
+			for _, k := range bySeason[s] {
+				compared++
+				if theirs[k] {
+					named++
+				}
+			}
+		}
+		if named >= 2 && 2*named >= compared {
+			c.Score += episodeNamesScore
+			c.Why = append(c.Why, "episode names")
+			changed = true
+		}
+	}
+	return changed, nil
 }
 
 // queryName is a name to search and weigh: the paths' (weight 1), or a
@@ -747,6 +849,12 @@ func QueryOf(t *analyse.Title) Query {
 		for _, v := range t.Videos {
 			if v.Season < 0 {
 				continue
+			}
+			if v.Name != "" && len(v.Episodes) > 0 {
+				if q.EpisodeNames == nil {
+					q.EpisodeNames = map[Episode]string{}
+				}
+				q.EpisodeNames[Episode{Season: v.Season, Number: v.Episodes[0]}] = v.Name
 			}
 			last := 0
 			if len(v.Episodes) > 0 {

@@ -199,3 +199,66 @@ func TestPlaceTwoParts(t *testing.T) {
 		paths[4]: "S3E5 by lengths", paths[5]: "S3E6 by lengths", paths[6]: "S3E7 by lengths",
 	})
 }
+
+// Each placed video carries TMDB's IDs of its episodes, its identity
+// whatever the order.
+func TestPlaceIDs(t *testing.T) {
+	eps := episodesOf(3, 30, "Chapter")
+	for i := range eps {
+		eps[i].ID = 9000 + i + 1
+	}
+	f := &fake{
+		titles:  []tmdb.Details{seasoned(10, "Brass Kite", 2010, []tmdb.Season{{Number: 1, Episodes: 3}})},
+		seasons: map[[2]int][]tmdb.Episode{{10, 1}: eps},
+	}
+	var entries []analyse.Entry
+	for _, p := range []string{"Brass Kite/Season 1/Brass Kite - S01E01.mkv", "Brass Kite/Season 1/Brass Kite - S01E02-E03.mkv"} {
+		entries = append(entries, analyse.Entry{Path: p, Size: 1})
+	}
+	res := analyse.Analyse(entries)
+	places, err := Places(context.Background(), f, res.Titles[0], 10, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := places["Brass Kite/Season 1/Brass Kite - S01E01.mkv"].IDs; fmt.Sprint(got) != "[9001]" {
+		t.Errorf("one episode: %v", got)
+	}
+	if got := places["Brass Kite/Season 1/Brass Kite - S01E02-E03.mkv"].IDs; fmt.Sprint(got) != "[9002 9003]" {
+		t.Errorf("two episodes: %v", got)
+	}
+}
+
+// A name is nearly proof: a double episode TMDB lists as one keeps only
+// that one, never the next; an episode the release numbers elsewhere goes
+// to its name's; a real two-part file keeps both; a name that says only
+// a place ("Episode 3") moves nothing.
+func TestPlaceByName(t *testing.T) {
+	names := []string{"Rumours", "The Flood", "Harvest", "Old Ties", "The Lighthouse", "Finale (1)", "Finale (2)", "Episode 3"}
+	var eps []tmdb.Episode
+	for i, n := range names {
+		eps = append(eps, tmdb.Episode{ID: 100 + i + 1, Number: i + 1, Name: n})
+	}
+	f := &fake{
+		titles:  []tmdb.Details{seasoned(20, "Paper Mill", 2009, []tmdb.Season{{Number: 6, Episodes: len(eps)}})},
+		seasons: map[[2]int][]tmdb.Episode{{20, 6}: eps},
+	}
+	p := func(s string) string { return "Paper Mill/Season 6/Paper Mill - " + s + ".mkv" }
+	paths := []string{p("S06E01 - Rumours"), p("S06E02-E03 - The Flood"), p("S06E06-E07 - The Lighthouse"), p("S06E06-E07 - Finale"),
+		p("S06E02 - Episode 3")}
+	got := placeAll(t, f, 20, paths, nil)
+	check(t, got, map[string]string{
+		paths[0]: "S6E1 as written",
+		paths[1]: "S6E2 by name",
+		paths[2]: "S6E5 by name",
+		paths[3]: "S6E6+7 as written",
+	})
+	if got[paths[4]] == "S6E8 by name" {
+		t.Errorf("a generic name moved: %s", got[paths[4]])
+	}
+	if !genericEpisodeName(episodeKey("Épisode 13")) || !genericEpisodeName(episodeKey("Chapter Two")) || genericEpisodeName(episodeKey("Episode One Hundred Ways")) {
+		t.Error("genericEpisodeName")
+	}
+	if episodeKey("Finale (2)") != episodeKey("Finale") || episodeKey("The End, Part 1") != episodeKey("The End") || episodeKey("Partners") != "partners" {
+		t.Error("episodeKey")
+	}
+}

@@ -16,9 +16,12 @@ For each video:
   and how sure the match is: `sure`, or `to check` with the other
   candidates and why (closed codes such as `close`, `year-off`,
   `runtime-off`, for you to word in your own language);
-- for an episode, its **season and episode numbers**, multi-episode files
-  included, placed in **TMDB's order** even when the file is numbered
-  another way (absolute numbers, a DVD order, a season split differently);
+- for an episode, **which of TMDB's episodes it is**: their TMDB IDs, its
+  identity whatever the order it's shown in, multi-episode files included,
+  even when the file is numbered another way (absolute numbers, a DVD
+  order, a season split differently, a double episode counted twice) or
+  names its episode where its numbers say otherwise; and, for
+  convenience, the season and episode numbers in TMDB's default order;
 - **versions** of one title (`2160p`, `Director's Cut`), **parts** (`cd1`),
   **extras** (trailers, featurettes…) and **subtitles** with their language.
 
@@ -82,7 +85,8 @@ for _, t := range res.Titles {
 
 - `analyse`: what the paths say. A pure function: nothing read, nothing asked.
 - `match`: the TMDB match (`Match`), what the files say (`AddInside`, from
-  ffprobe's JSON), the episodes in TMDB's order (`Places`).
+  ffprobe's JSON), which TMDB episodes each video is (`Places`: their IDs,
+  and their place in TMDB's default order).
 - `tmdb`: TMDB's API behind a disk cache and a rate limit.
 - `inside`: reading ffprobe's JSON.
 

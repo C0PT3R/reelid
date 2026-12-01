@@ -426,3 +426,34 @@ func TestReasonsToCheck(t *testing.T) {
 		t.Errorf("sure: %s %v, want no reasons", sure.Confidence, sure.Reasons)
 	}
 }
+
+// An unsure series match is settled by its episodes' names: the series
+// whose name is nearest isn't the one whose episodes the files name.
+func TestEpisodeNamesSettle(t *testing.T) {
+	near := series(501, "Lantern High", 2022, 50, 3)
+	right := series(502, "KEEPER - Lantern: The Story of a Lighthouse", 2022, 10, 3)
+	f := &fake{titles: []tmdb.Details{near, right},
+		seasons: map[[2]int][]tmdb.Episode{
+			{501, 1}: {{Number: 1, Name: "Homecoming"}, {Number: 2, Name: "Prom"}, {Number: 3, Name: "Finals"}},
+			{502, 1}: {{Number: 1, Name: "The Storm"}, {Number: 2, Name: "Turn the Light"}, {Number: 3, Name: "The Keeper's Log"}},
+		}}
+	var entries []analyse.Entry
+	for _, p := range []string{"Lantern (2022)/Season 1/Lantern (2022) - S01E01 - The Storm.mkv",
+		"Lantern (2022)/Season 1/Lantern (2022) - S01E02 - Turn the Light.mkv",
+		"Lantern (2022)/Season 1/Lantern (2022) - S01E03 - The Keeper's Log.mkv"} {
+		entries = append(entries, analyse.Entry{Path: p, Size: 1})
+	}
+	res := analyse.Analyse(entries)
+	q := QueryOf(res.Titles[0])
+	if len(q.EpisodeNames) != 3 {
+		t.Fatalf("episode names: %v", q.EpisodeNames)
+	}
+	// The search finds both by "lantern".
+	r, err := Match(context.Background(), f, q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Best == nil || r.Best.ID != 502 || !slices.Contains(r.Best.Why, "episode names") {
+		t.Errorf("best: %+v", r.Best)
+	}
+}

@@ -34,12 +34,19 @@ import (
 // names agree with it clearly better; otherwise the numbers stay as
 // written.
 
-// Place is where a video's episodes are in TMDB's default order.
+// Place is which of TMDB's episodes a video holds: their IDs, its
+// identity whatever the order the episodes are shown in; and, for
+// convenience, where they are in TMDB's default order.
 type Place struct {
+	// IDs are TMDB's IDs of the episodes (none when TMDB lists none for
+	// them: a series or season it doesn't detail, numbers it doesn't
+	// have).
+	IDs      []int `json:"ids,omitempty"`
 	Season   int   `json:"season"`
 	Episodes []int `json:"episodes,omitempty"`
 	// How says how they were placed: AsWritten, InSeason, Absolute,
-	// ByLengths, Ordered, or Unplaced (as written, though they don't fit TMDB's).
+	// ByLengths, Ordered, ByName, or Unplaced (as written, though they
+	// don't fit TMDB's).
 	How string `json:"how"`
 }
 
@@ -50,6 +57,7 @@ const (
 	InSeason  = "in season"
 	ByLengths = "by lengths"
 	Ordered   = "order"
+	ByName    = "by name"
 	Unplaced  = "unplaced"
 )
 
@@ -129,11 +137,13 @@ func Places(ctx context.Context, src tmdb.Source, t *analyse.Title, id int, look
 		}
 		for i, f := range files {
 			pl := Place{Season: f.v.Season, Episodes: f.v.Episodes, How: how}
-			if places != nil {
-				pl.Season, pl.Episodes = places[i][0].Season, nil
-				for _, e := range places[i] {
-					pl.Episodes = append(pl.Episodes, e.Number)
-				}
+			if places != nil && len(places[i]) > 0 {
+				pl = placeOf(places[i], how)
+			}
+			if named, ok, err := p.byName(f.v, pl); err != nil {
+				return nil, err
+			} else if ok {
+				pl = named
 			}
 			out[f.v.Path] = pl
 		}
@@ -149,17 +159,17 @@ type placing [][]tmdb.Placed
 // sorted by their numbers: their TMDB episodes, and how; nil for as
 // written.
 func (p *placer) season(s int, files []file) (placing, string, error) {
-	if s == 0 {
-		return nil, AsWritten, nil // specials: TMDB's are a jumble, kept as written
-	}
 	written, err := p.asWritten(s, files)
 	if err != nil {
 		return nil, "", err
 	}
+	if s == 0 {
+		return written, AsWritten, nil // specials: TMDB's are a jumble, kept as written
+	}
 	all := written.placesAll()
 	fit, known := p.fit(files, written)
 	if all && (!known || fit >= placeFit) {
-		return nil, AsWritten, nil
+		return written, AsWritten, nil
 	}
 
 	// Other ways, cheapest first; the first that fits clearly better is
@@ -207,9 +217,9 @@ func (p *placer) season(s int, files []file) (placing, string, error) {
 		return o, Ordered, nil
 	}
 	if all {
-		return nil, AsWritten, nil
+		return written, AsWritten, nil
 	}
-	return nil, Unplaced, nil
+	return written, Unplaced, nil
 }
 
 func (pl placing) placesAll() bool {
@@ -303,7 +313,7 @@ func each(files []file, lookup func(n int) (tmdb.Placed, bool, error)) (placing,
 
 // asWritten places the files where their numbers say.
 func (p *placer) asWritten(s int, files []file) (placing, error) {
-	if s < 1 || p.counts[s] == 0 {
+	if s < 0 || p.counts[s] == 0 {
 		return make(placing, len(files)), nil
 	}
 	return each(files, func(n int) (tmdb.Placed, bool, error) { return p.at(s, n) })
@@ -568,7 +578,7 @@ func (p *placer) byLengths(s int, files []file) (placing, error) {
 }
 
 func placedOf(s int, e tmdb.Episode) tmdb.Placed {
-	return tmdb.Placed{Season: s, Number: e.Number, Runtime: e.Runtime, Name: e.Name, AirDate: e.AirDate}
+	return tmdb.Placed{ID: e.ID, Season: s, Number: e.Number, Runtime: e.Runtime, Name: e.Name, AirDate: e.AirDate}
 }
 
 // orderTypes are the kinds of orders tried, in the order they are
@@ -760,4 +770,94 @@ func SameEpisodeName(a, b string) bool {
 		ka, kb = kb, ka
 	}
 	return len(strings.Fields(ka)) >= 3 && strings.Contains(" "+kb+" ", " "+ka+" ")
+}
+
+// placeOf is a Place from a file's TMDB episodes.
+func placeOf(eps []tmdb.Placed, how string) Place {
+	pl := Place{Season: eps[0].Season, How: how}
+	for _, e := range eps {
+		pl.Episodes = append(pl.Episodes, e.Number)
+		if e.ID > 0 {
+			pl.IDs = append(pl.IDs, e.ID)
+		}
+	}
+	if len(pl.IDs) != len(pl.Episodes) {
+		pl.IDs = nil // all or none: a partial identity says nothing sure
+	}
+	return pl
+}
+
+// byName places a video by the name of its episode when TMDB's names in
+// the season it was placed in say otherwise: a name is nearly proof. The
+// episodes are those of the season whose name is the video's (ignoring
+// "(1)", "Part 2"…): a double episode TMDB lists as one keeps only that
+// one, never the next ("The Flood" over TMDB's "The Flood" and "Harvest");
+// an episode its numbers place elsewhere goes to its name's ("The
+// Lighthouse", S06E17-E18 in a release, TMDB's S06E16). Only when the names found are
+// one episode, or a run of them no longer than the video's numbers say;
+// otherwise, and when the placed episodes already bear the name, the
+// place is kept.
+func (p *placer) byName(v *analyse.Video, pl Place) (Place, bool, error) {
+	name := episodeKey(v.Name)
+	if len(name) < 3 || genericEpisodeName(name) || pl.Season < 0 {
+		return Place{}, false, nil
+	}
+	eps, err := p.episodes(pl.Season)
+	if err != nil || len(eps) == 0 {
+		return Place{}, false, err
+	}
+	var matched []tmdb.Episode
+	placedNamed := len(pl.Episodes) > 0
+	for _, e := range eps {
+		if episodeKey(e.Name) == name {
+			matched = append(matched, e)
+		}
+	}
+	for _, n := range pl.Episodes {
+		i := slices.IndexFunc(eps, func(e tmdb.Episode) bool { return e.Number == n })
+		if i < 0 || episodeKey(eps[i].Name) != name {
+			placedNamed = false
+		}
+	}
+	if len(matched) == 0 || placedNamed || len(matched) > max(len(v.Episodes), 1) {
+		return Place{}, false, nil
+	}
+	for i := 1; i < len(matched); i++ {
+		if matched[i].Number != matched[i-1].Number+1 {
+			return Place{}, false, nil
+		}
+	}
+	placed := make([]tmdb.Placed, len(matched))
+	for i, e := range matched {
+		placed[i] = placedOf(pl.Season, e)
+	}
+	return placeOf(placed, ByName), true, nil
+}
+
+// partSuffix is a part's mark at the end of an episode's name: "(1)",
+// "Part 2", "Pt. II".
+var partSuffix = regexp.MustCompile(`(?i)\s*(\(\s*\d+\s*\)|[,:-]?\s*\b(part|pt)\.?\s*(\d+|one|two|three|i{1,3})\s*)$`)
+
+// episodeKey is an episode's name as compared: its part's mark taken off,
+// then as analyse keys names.
+func episodeKey(name string) string {
+	return analyse.Key(partSuffix.ReplaceAllString(strings.TrimSpace(name), ""))
+}
+
+// genericWords are the words of an episode's name that say only its
+// place: "Episode 13", "Chapter Two", "Partie 2".
+var genericWords = map[string]bool{"episode": true, "episodes": true, "ep": true, "e": true, "chapter": true, "chapitre": true,
+	"part": true, "partie": true, "pt": true, "one": true, "two": true, "three": true, "four": true, "five": true, "six": true,
+	"seven": true, "eight": true, "nine": true, "ten": true, "un": true, "une": true, "deux": true, "trois": true, "quatre": true,
+	"cinq": true, "i": true, "ii": true, "iii": true, "iv": true, "v": true}
+
+// genericEpisodeName says an episode's name (a key) says only its place:
+// no proof of which episode it is.
+func genericEpisodeName(key string) bool {
+	for _, w := range strings.Fields(key) {
+		if !genericWords[w] && strings.Trim(w, "0123456789") != "" {
+			return false
+		}
+	}
+	return true
 }

@@ -168,6 +168,7 @@ func (c *Client) Season(ctx context.Context, id, number int) ([]Episode, error) 
 	}
 	var r struct {
 		Episodes []struct {
+			ID      int    `json:"id"`
 			Number  int    `json:"episode_number"`
 			Runtime int    `json:"runtime"`
 			Name    string `json:"name"`
@@ -179,7 +180,7 @@ func (c *Client) Season(ctx context.Context, id, number int) ([]Episode, error) 
 	}
 	out := make([]Episode, 0, len(r.Episodes))
 	for _, e := range r.Episodes {
-		out = append(out, Episode{Number: e.Number, Runtime: e.Runtime, Name: e.Name, AirDate: e.AirDate})
+		out = append(out, Episode{ID: e.ID, Number: e.Number, Runtime: e.Runtime, Name: e.Name, AirDate: e.AirDate})
 	}
 	return out, nil
 }
@@ -217,6 +218,7 @@ func (c *Client) OrderSeasons(ctx context.Context, order string) ([]OrderSeason,
 		return nil, err
 	}
 	type episode struct {
+		ID      int    `json:"id"`
 		Season  int    `json:"season_number"`
 		Number  int    `json:"episode_number"`
 		Runtime int    `json:"runtime"`
@@ -241,7 +243,7 @@ func (c *Client) OrderSeasons(ctx context.Context, order string) ([]OrderSeason,
 		slices.SortStableFunc(g.Episodes, func(a, b episode) int { return a.Order - b.Order })
 		s := OrderSeason{Name: g.Name, Order: g.Order}
 		for _, e := range g.Episodes {
-			s.Episodes = append(s.Episodes, Placed{Season: e.Season, Number: e.Number, Runtime: e.Runtime, Name: e.Name, AirDate: e.AirDate})
+			s.Episodes = append(s.Episodes, Placed{ID: e.ID, Season: e.Season, Number: e.Number, Runtime: e.Runtime, Name: e.Name, AirDate: e.AirDate})
 		}
 		out = append(out, s)
 	}
