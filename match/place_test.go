@@ -262,3 +262,37 @@ func TestPlaceByName(t *testing.T) {
 		t.Error("episodeKey")
 	}
 }
+
+// The halves of a double episode TMDB lists whole ("Fun Run (1)" and
+// "Fun Run (2)" over TMDB's one "Fun Run") go to it as its parts 1 and 2,
+// the second moved off the number its file kept; an episode TMDB lists
+// in parts itself keeps no part.
+func TestPlaceHalves(t *testing.T) {
+	names := []string{"Fun Run", "Dunder Mifflin Infinity", "Launch Party", "Finale (1)", "Finale (2)"}
+	var eps []tmdb.Episode
+	for i, n := range names {
+		eps = append(eps, tmdb.Episode{ID: 200 + i + 1, Number: i + 1, Name: n})
+	}
+	f := &fake{
+		titles:  []tmdb.Details{seasoned(30, "Paper Mill", 2007, []tmdb.Season{{Number: 4, Episodes: len(eps)}})},
+		seasons: map[[2]int][]tmdb.Episode{{30, 4}: eps},
+	}
+	var entries []analyse.Entry
+	p := func(s string) string { return "Paper Mill/Season 4/Paper Mill - " + s + ".mkv" }
+	paths := []string{p("S04E01 - Fun Run (1)"), p("S04E02 - Fun Run (2)"), p("S04E03 - Dunder Mifflin Infinity (1)"),
+		p("S04E04 - Finale (1)")}
+	for _, path := range paths {
+		entries = append(entries, analyse.Entry{Path: path, Size: 1})
+	}
+	res := analyse.Analyse(entries)
+	places, err := Places(context.Background(), f, res.Titles[0], 30, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"S4[1] part 1", "S4[1] part 2", "S4[2] part 1", "S4[4] part 0"} {
+		pl := places[paths[i]]
+		if got := fmt.Sprintf("S%d%v part %d", pl.Season, pl.Episodes, pl.Part); got != want {
+			t.Errorf("%s: %s, want %s", paths[i], got, want)
+		}
+	}
+}

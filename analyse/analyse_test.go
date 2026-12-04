@@ -414,6 +414,27 @@ func TestEpisodeNamesAndNumbers(t *testing.T) {
 	}
 }
 
+// An episode's name keeps the parenthesis that closes it: a part's mark
+// ("Fun Run (2)"), a name ending in brackets; one that closes nothing goes.
+func TestEpisodeNameParentheses(t *testing.T) {
+	p := func(s string) string { return "Paper Mill/Season 4/Paper Mill - " + s + ".mkv" }
+	res := Analyse([]Entry{{Path: p("S04E02 - Fun Run (2)")}, {Path: p("S04E03 - It's Alright, Ma (I'm Only Bleeding)")},
+		{Path: p("S04E04 - (Night Shift)")}, {Path: p("S04E05 - Stray)")}})
+	got := map[string]string{}
+	for _, title := range res.Titles {
+		for _, v := range title.Videos {
+			got[v.Path] = v.Name
+		}
+	}
+	for path, want := range map[string]string{p("S04E02 - Fun Run (2)"): "Fun Run (2)",
+		p("S04E03 - It's Alright, Ma (I'm Only Bleeding)"): "It's Alright, Ma (I'm Only Bleeding)",
+		p("S04E04 - (Night Shift)"):                        "Night Shift", p("S04E05 - Stray)"): "Stray"} {
+		if got[path] != want {
+			t.Errorf("%s: %q, want %q", path, got[path], want)
+		}
+	}
+}
+
 func TestSeriesNamedByFiles(t *testing.T) {
 	// A season folder right in a downloads folder, a pack misnamed, a
 	// cross-seeding tool's folder: the files' own name is the series'; a

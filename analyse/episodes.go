@@ -118,12 +118,29 @@ func episodeName(tail string) string {
 	// the release's already ("S01E02.1080p.WEB").
 	end := releaseStart("x " + tail)
 	end = max(end-2, 0)
-	name := cleanName(tail[:end])
-	name = strings.Trim(name, " -._()[]{}'\"")
+	name := trimName(cleanName(tail[:end]))
 	if !hasName(name) {
 		return ""
 	}
 	return name
+}
+
+// trimName takes off what surrounds a name: spaces, dashes, quotes,
+// brackets; but a closing parenthesis only when it closes nothing, so a
+// part's mark keeps it ("Fun Run (2)", not "Fun Run (2").
+func trimName(name string) string {
+	for {
+		before := name
+		name = strings.Trim(name, " -._[]{}'\"")
+		name = strings.TrimLeft(name, "(")
+		name = strings.TrimRight(name, "(")
+		if strings.HasSuffix(name, ")") && strings.Count(name, ")") > strings.Count(name, "(") {
+			name = name[:len(name)-1]
+		}
+		if name == before {
+			return name
+		}
+	}
 }
 
 // isResolutionAt says whether a "1x02"-like match at i is part of a

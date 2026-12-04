@@ -48,6 +48,10 @@ type Place struct {
 	// ByLengths, Ordered, ByName, or Unplaced (as written, though they
 	// don't fit TMDB's).
 	How string `json:"how"`
+	// Part is which part of its episode the video is (0: the whole): a
+	// half whose name says so ("Name (2)"), placed by its name on the
+	// episode TMDB lists whole.
+	Part int `json:"part,omitempty"`
 }
 
 // The ways of placing.
@@ -796,7 +800,7 @@ func placeOf(eps []tmdb.Placed, how string) Place {
 // Lighthouse", S06E17-E18 in a release, TMDB's S06E16). Only when the names found are
 // one episode, or a run of them no longer than the video's numbers say;
 // otherwise, and when the placed episodes already bear the name, the
-// place is kept.
+// place is kept. A half of an episode TMDB lists whole says its part.
 func (p *placer) byName(v *analyse.Video, pl Place) (Place, bool, error) {
 	name := episodeKey(v.Name)
 	if len(name) < 3 || genericEpisodeName(name) || pl.Season < 0 {
@@ -819,6 +823,15 @@ func (p *placer) byName(v *analyse.Video, pl Place) (Place, bool, error) {
 			placedNamed = false
 		}
 	}
+	// A half ("Name (2)") of the one episode TMDB lists whole: that part.
+	part := 0
+	if len(matched) == 1 && !partSuffix.MatchString(strings.TrimSpace(matched[0].Name)) {
+		part = partNumber(v.Name)
+	}
+	if placedNamed && len(pl.Episodes) == 1 && part > 0 {
+		pl.Part = part
+		return pl, true, nil
+	}
 	if len(matched) == 0 || placedNamed || len(matched) > max(len(v.Episodes), 1) {
 		return Place{}, false, nil
 	}
@@ -831,7 +844,30 @@ func (p *placer) byName(v *analyse.Video, pl Place) (Place, bool, error) {
 	for i, e := range matched {
 		placed[i] = placedOf(pl.Season, e)
 	}
-	return placeOf(placed, ByName), true, nil
+	named := placeOf(placed, ByName)
+	named.Part = part
+	return named, true, nil
+}
+
+// partNumber is the number of a part's mark at the end of an episode's
+// name ("(2)", "Part Two", "Pt. II"); 0 for none.
+func partNumber(name string) int {
+	m := partSuffix.FindStringSubmatch(strings.TrimSpace(name))
+	if m == nil {
+		return 0
+	}
+	s := strings.ToLower(strings.Trim(m[1], " ,:-()"))
+	s = strings.TrimSpace(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(s, "part"), "pt"), "."))
+	switch s {
+	case "one", "i":
+		return 1
+	case "two", "ii":
+		return 2
+	case "three", "iii":
+		return 3
+	}
+	n, _ := strconv.Atoi(s)
+	return n
 }
 
 // partSuffix is a part's mark at the end of an episode's name: "(1)",
