@@ -61,7 +61,13 @@ would be without a common slip (a season's number after it, a plural's
 `s`). When the best few leave the match unsure, more results are
 weighed closely (up to ten, those of the year said and those of the
 name first): a title named in another language, or one of several of
-one name, is only known by its details.
+one name, is only known by its details. When a series match is still
+unsure, or its name only nearly fits, and the files name their
+episodes, the series candidates (those the year fits first, at most 20)
+are weighed by their **episodes' names**: a candidate gains when most
+of the names on disk, in the one or two seasons naming most, are TMDB's
+names for that season (a series named after another, a wrong ID tag).
+Names that say only a place (`Episode 13`) are left out.
 
 The best is taken, **sure** when it scores well with a clear margin over
 the next, and nothing says it isn't the one (a length far from TMDB's
@@ -96,11 +102,13 @@ go run ./cmd/analyse -tmdb-cache ~/reelid-private/tmdb-cache -root /media/films 
 ## Placing the episodes in TMDB's order
 
 Once a series is matched, `match.Places` says which of TMDB's episodes
-each of its files is, in TMDB's **default order** (season and episode
-numbers, multi-episode files as several). The numbers the names write
-are most often TMDB's, and they are kept when they fit: every one is in
-TMDB's season, and the files' lengths and names agree with its
-episodes'. When they don't fit (a number beyond the season's count, a
+each of its files is: their **TMDB IDs** (`Place.IDs`), the episodes'
+identity whatever the order they're shown in, and their place in TMDB's
+**default order** (season and episode numbers, multi-episode files as
+several), however they were placed, specials included. The numbers
+the names write are most often TMDB's, and they are kept when they
+fit: every one is in TMDB's season, and the files' lengths and names
+agree with its episodes'. When they don't fit (a number beyond the season's count, a
 season TMDB doesn't have, lengths far from TMDB's), other ways are tried
 on that season's files, cheapest first:
 
@@ -129,3 +137,14 @@ can't be TMDB's. Otherwise the numbers stay as written (`unplaced`
 when they don't fit). Specials are kept as written. The season details
 are fetched once ever each, like every answer; episode groups only for
 seasons that don't fit.
+
+Then a file's **episode name** is nearly proof (`by name`): when TMDB
+gives that name to other episodes of the season it was placed in, the
+file goes to them, whatever its numbers say (`The Lighthouse`, numbered
+`S06E17-E18` by a release, is TMDB's `S06E16`). A double episode TMDB
+lists as one keeps only that one, never the next. The name must be
+one episode, or a run of them no longer than the file's numbers; a
+part's mark (`(2)`, `Part 2`) is left aside when comparing, and a name
+that says only a place (`Episode 13`, `Chapter Two`) proves nothing.
+A half of an episode TMDB lists whole (`Name (2)`) goes to that episode
+and says its **part** (`Place.Part`).
