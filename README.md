@@ -5,7 +5,7 @@ or which episode each one is, with its TMDB ID.
 
 It reads the paths first (folder and file names), then, if you give it
 them, what the files say about themselves (length, tags). It's a Go
-library with a small command-line tool, MIT-licensed, and independent of
+library with a small command-line tool, AGPL-3.0-licensed, and independent of
 any media server.
 
 ## What it finds
@@ -108,3 +108,7 @@ searched for, so keep it private.
 ## How it's made
 
 reelid's maintainer defines its product vision, architecture, security model and engineering rules, and retains authority over design decisions. Claude (Anthropic's AI) writes most of the code within those rules. Claude's commits carry a `Co-Authored-By: Claude` trailer. The code is checked by its unit tests and the evaluator above. It hasn't had an independent security review yet.
+
+## License
+
+Copyright © 2026 C0PT3R. Licensed under the [GNU Affero General Public License, version 3](LICENSE) only (AGPL-3.0-only).
