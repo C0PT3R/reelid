@@ -54,7 +54,11 @@ func NewClient(token, cache string, perSecond float64) *Client {
 		Base:  DefaultBase,
 		token: token,
 		cache: cache,
-		http:  &http.Client{Timeout: 30 * time.Second},
+		// A redirect isn't followed (Overfin's SECURITY.md rule 12): only
+		// TMDB's own address gets the token; one answers as an error.
+		http: &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		}},
 		limit: &limiter{every: time.Duration(float64(time.Second) / perSecond)},
 	}
 }

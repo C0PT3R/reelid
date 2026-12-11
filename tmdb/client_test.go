@@ -204,3 +204,23 @@ func TestRateLimit(t *testing.T) {
 		t.Errorf("5 requests in %v, want at least 80ms", d)
 	}
 }
+
+// A redirect isn't followed: the address it names is never asked (nor
+// sent the token), and the request fails.
+func TestRedirectNotFollowed(t *testing.T) {
+	var elsewhere atomic.Int64
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { elsewhere.Add(1) }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer srv.Close()
+	c := NewClient("secret", t.TempDir(), 1000)
+	c.Base = srv.URL
+	if _, err := c.Details(context.Background(), Movie, 949); err == nil {
+		t.Error("a redirect answered")
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Errorf("the redirect's address asked %d times", n)
+	}
+}
