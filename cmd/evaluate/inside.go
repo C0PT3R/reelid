@@ -51,7 +51,7 @@ func stage3Runs() []stage3Run {
 	for _, s := range matchRuns {
 		out = append(out, stage3Run{s.name, intact})
 	}
-	for _, p := range []string{"match:ids-stripped", "match:no-ids+no-year", "match:translated", "match:translated+no-year"} {
+	for _, p := range []string{"match:ids-stripped", "match:no-ids+no-year", "match:translated", "match:translated+no-year", "match:ids-kept"} {
 		for _, d := range []insideDamage{tagsGone, wrongTitle, noDurations} {
 			out = append(out, stage3Run{p, d})
 		}
@@ -178,14 +178,14 @@ func reportStage3(pairs [][2]*matchRun, top int) {
 	fmt.Printf("%-46s %15s %15s %13s %13s %13s %5s\n", "run (paths / inside)", "films 2→3", "series 2→3", "sure wrong", "check right", "listed", "none")
 	for _, p := range pairs {
 		a, b := p[0], p[1]
-		fmt.Printf("%-46s %6.2f→%6.2f%% %6.2f→%6.2f%% %4.1f→%4.1f%% %5.1f→%5.1f%% %5.1f→%5.1f%% %2d→%-2d\n", a.name,
+		fmt.Printf("%-46s %6.2f→%6.2f%% %6.2f→%6.2f%% %5d→%-5d  %5.1f→%5.1f%% %5.1f→%5.1f%% %2d→%-2d\n", a.name,
 			pct(a.filmsOK, a.films), pct(b.filmsOK, b.films), pct(a.seriesOK, a.series), pct(b.seriesOK, b.series),
-			pct(a.sureWrong, a.sure), pct(b.sureWrong, b.sure),
+			a.sureWrong, b.sureWrong,
 			pct(a.checkRight, a.check), pct(b.checkRight, b.check),
 			pct(a.checkListed, a.check-a.checkRight), pct(b.checkListed, b.check-b.checkRight), a.none, b.none)
 	}
-	fmt.Println("\n(stage 2 → stage 3 on the same damaged paths. films, series: TMDB IDs right; sure wrong: of the")
-	fmt.Println(" matches said sure, how many were wrong; check right: of those given to check, how many were right;")
+	fmt.Println("\n(stage 2 → stage 3 on the same damaged paths. films, series: TMDB IDs right; sure wrong: how many")
+	fmt.Println(" matches said sure were wrong; check right: of those given to check, how many were right;")
 	fmt.Println(" listed: of the wrong ones to check, how many had the truth beside them; none: nothing found)")
 
 	// Sure and to check, each stage: how many, to see the calibration.

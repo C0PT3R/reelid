@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
+	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -19,10 +20,10 @@ import (
 	"github.com/C0PT3R/reelid/tmdb"
 )
 
-// Stage 2: matching the identified titles to TMDB. Every run strips the
-// ID tags (with them, there is nothing to find), alone or with other
-// damages, and the translated damage names titles by another of their
-// TMDB names. A run scores, per title of the key, whether the TMDB ID
+// Stage 2: matching the identified titles to TMDB. Most runs strip the
+// ID tags, alone or with other damages, and the translated damage names
+// titles by another of their TMDB names; others keep the tags, right or
+// wrong (see wrong.go). A run scores, per title of the key, whether the TMDB ID
 // found is its ID, and how well the confidence said so.
 
 // matchRuns are stage 2's damages.
@@ -39,6 +40,20 @@ var matchRuns = []style{
 	{name: "match:translated", noIDs: true, translated: true},
 	{name: "match:translated+no-year", noIDs: true, translated: true, noYear: true},
 	{name: "match:translated+scene-tags", noIDs: true, translated: true, releaseFiles: true, sceneTags: true},
+	// The ID tags kept: right, another title's of the same kind, a title's
+	// of the other kind.
+	{name: "match:ids-kept"},
+	{name: "match:ids-wrong", idsWrong: true},
+	{name: "match:ids-other-kind", idsOtherKind: true},
+	// A video in the folder of a title of the other kind: the moved
+	// videos' titles, and the titles that took one in.
+	{name: "match:wrong-folder", wrongFolder: true, focus: "moved"},
+	{name: "match:wrong-folder+no-ids", wrongFolder: true, noIDs: true, focus: "moved"},
+	{name: "match:wrong-folder:hosts", wrongFolder: true, focus: "hosts"},
+	{name: "match:wrong-folder:hosts+no-ids", wrongFolder: true, noIDs: true, focus: "hosts"},
+	// The titles whose names read as more than a name.
+	{name: "match:misleading", focus: "misleading"},
+	{name: "match:misleading+no-ids", noIDs: true, focus: "misleading"},
 }
 
 // matcher runs stage 2: TMDB, the truth's details, and the matches made,
@@ -61,7 +76,8 @@ type matchRun struct {
 	check, checkRight int
 	checkListed       int // to check, wrong, but the truth listed beside it
 	none              int
-	renamed           int // titles the translated damage renamed
+	renamed           int  // titles the translated damage renamed
+	focus             bool // only some titles scored (see titleInFocus)
 	hard              map[string]*hardCase
 	debug             []string
 	// wrong are the titles matched wrong, with their pattern.
@@ -220,8 +236,10 @@ func (m *matcher) match(ctx context.Context, q match.Query) (match.Result, error
 // with what its files say, and scored apart: stage 3 beside stage 2.
 func (m *matcher) runMatch(ctx context.Context, c *corpus, s style, look func(*file) (inside.File, bool)) (r, r3 *matchRun, err error) {
 	r = newMatchRun(s.name)
+	r.focus = s.focus != ""
 	if look != nil {
 		r3 = newMatchRun(s.name)
+		r3.focus = r.focus
 	}
 	files := append(slices.Clip(c.files), added(c, s)...)
 	libs := []string{"Films", "Series"}
@@ -233,7 +251,7 @@ func (m *matcher) runMatch(ctx context.Context, c *corpus, s style, look func(*f
 		var entries []analyse.Entry
 		fileOf := map[string]*file{}
 		for _, f := range files {
-			if lib != "" && f.title.lib != lib {
+			if lib != "" && libOf(f, s) != lib {
 				continue
 			}
 			p := render(f, s, plain)
@@ -262,7 +280,7 @@ func (m *matcher) runMatch(ctx context.Context, c *corpus, s style, look func(*f
 		var titles []*title
 		home := map[*title]*analyse.Title{}
 		for _, t := range matchable(c) {
-			if lib != "" && t.lib != lib {
+			if lib != "" && titleLib(t, s) != lib || !titleInFocus(t, s) {
 				continue
 			}
 			titles = append(titles, t)
@@ -454,11 +472,14 @@ func reportMatch(runs []*matchRun, top int) {
 		if r.renamed > 0 {
 			name += fmt.Sprintf(" (%d renamed)", r.renamed)
 		}
-		fmt.Printf("%-38s %6.2f%% %6.2f%% %6d %5.1f%% %6d %5.1f%% %6.1f%% %5d\n", name,
-			pct(r.filmsOK, r.films), pct(r.seriesOK, r.series), r.sure, pct(r.sureWrong, r.sure),
+		if r.focus {
+			name += fmt.Sprintf(" (%d+%d titles)", r.films, r.series)
+		}
+		fmt.Printf("%-38s %6.2f%% %6.2f%% %6d %6d %6d %5.1f%% %6.1f%% %5d\n", name,
+			pct(r.filmsOK, r.films), pct(r.seriesOK, r.series), r.sure, r.sureWrong,
 			r.check, pct(r.checkRight, r.check), pct(r.checkListed, r.check-r.checkRight), r.none)
 	}
-	fmt.Println("\n(films, series: TMDB IDs right; sure: how many were said sure, wrong: how many of those were wrong;")
+	fmt.Println("\n(films, series: TMDB IDs right; sure: how many were said sure, wrong: how many of those were wrong (a count);")
 	fmt.Println(" check: how many were given to check, right: how many of those were right, listed: of the wrong ones,")
 	fmt.Println(" how many had the truth listed beside them; none: nothing found)")
 
@@ -484,11 +505,17 @@ func reportMatch(runs []*matchRun, top int) {
 	}
 }
 
+// pct is n in percent of of, rounded down to two decimals: one miss in
+// 20,000 shows 99.99%, not 100.00%.
 func pct(n, of int) float64 {
 	if of == 0 {
 		return 0
 	}
-	return 100 * float64(n) / float64(of)
+	p := 100 * float64(n) / float64(of)
+	if n < of {
+		p = math.Floor(p*100) / 100
+	}
+	return p
 }
 
 // stage2 runs stage 2's runs whose names contain only ("" for all).

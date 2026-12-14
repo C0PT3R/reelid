@@ -60,3 +60,52 @@ func TestDamages(t *testing.T) {
 		}
 	}
 }
+
+func TestWrongPaths(t *testing.T) {
+	v, sub, ep := synthetic()
+	film, show := v.title, ep.title
+	film.wrongID, film.otherKindID = "4822", "79"
+	film.host, film.moved, show.hosted = show, v, true
+	for _, tt := range []struct {
+		s    style
+		f    *file
+		want string
+	}{
+		{style{name: "x", idsWrong: true}, v, "Quiet Harbor (1995) [tmdbid-4822]/Quiet Harbor (1995) Bluray-2160p.mkv"},
+		{style{name: "x", idsOtherKind: true}, v, "Quiet Harbor (1995) [tmdbid-79]/Quiet Harbor (1995) Bluray-2160p.mkv"},
+		{style{name: "x"}, v, "Quiet Harbor (1995) [tmdbid-4821]/Quiet Harbor (1995) Bluray-2160p.mkv"},
+	} {
+		if got := render(tt.f, tt.s, plain); got != tt.want {
+			t.Errorf("render = %q, want %q", got, tt.want)
+		}
+	}
+	s := style{name: "x", wrongFolder: true}
+	for _, f := range []*file{v, sub} {
+		got := render(f, s, plain)
+		if !strings.HasPrefix(got, "Lantern Bay (2018) [tmdbid-79]/") || !strings.Contains(got, "/Quiet Harbor (1995) Bluray-2160p") {
+			t.Errorf("moved: render = %q, want the film's file in the series' folder", got)
+		}
+		if libOf(f, s) != "Series" || titleLib(film, s) != "Series" {
+			t.Errorf("moved: library %q, title's %q, want Series", libOf(f, s), titleLib(film, s))
+		}
+		p := strings.ToLower(render(f, s, pattern))
+		for _, secret := range []string{"quiet", "harbor", "lantern", "4821", "79", "1995", "2018"} {
+			if strings.Contains(p, secret) {
+				t.Errorf("moved: pattern %q says %q", p, secret)
+			}
+		}
+	}
+	if !inFocus(v, style{wrongFolder: true, focus: "moved"}) || inFocus(ep, style{wrongFolder: true, focus: "moved"}) || !inFocus(ep, style{wrongFolder: true, focus: "hosts"}) {
+		t.Error("focus: want the moved film in \"moved\", the series' episode in \"hosts\" only")
+	}
+}
+
+func TestMisleadingNames(t *testing.T) {
+	for name, want := range map[string]bool{
+		"Hunting Season 2": true, "K.O.R.T.": true, "Harbor Light IV": true, "Part of the Plan": true, "Lantern Bay": false, "Quiet Harbor": false, "Seasoned": false,
+	} {
+		if got := misleadingName.MatchString(name); got != want {
+			t.Errorf("%q: misleading %v, want %v", name, got, want)
+		}
+	}
+}

@@ -68,6 +68,13 @@ var damages = []style{
 	{name: "mixed+release-all+flat", mixed: true, releaseFiles: true, releaseFolders: true, flat: true},
 	{name: "everything-but-flat", noIDs: true, separators: true, letterCase: true, punct: true, seasonRenamed: true,
 		notation: true, nestGroup: true, extras: true, versions: true},
+	// Scored on some files only (see wrong.go): videos in the folder of a
+	// title of the other kind, the titles that took them in, the titles
+	// whose names read as more than a name.
+	{name: "wrong-folder", wrongFolder: true, focus: "moved"},
+	{name: "wrong-folder:hosts", wrongFolder: true, focus: "hosts"},
+	{name: "misleading-names", focus: "misleading"},
+	{name: "misleading-names+no-ids", noIDs: true, focus: "misleading"},
 }
 
 func main() {
@@ -118,6 +125,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	prepareWrong(c)
 	var dbg *bufio.Writer
 	if *debug != "" {
 		if err := outsideRepository(*debug); err != nil {

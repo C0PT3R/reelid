@@ -29,6 +29,14 @@ type title struct {
 	// damage; "" when it has none (or TMDB wasn't asked).
 	translated string
 	videos     []*file
+	// For the runs where the paths are wrong (see wrong.go): the IDs of
+	// another title of its kind and of the other kind, the title of the
+	// other kind one of its videos goes to and that video, whether a video
+	// comes into its folder, whether its name reads as more than a name.
+	wrongID, otherKindID string
+	host                 *title
+	moved                *file
+	hosted, misleading   bool
 }
 
 // file is a video or a subtitle of the key, or one the damage adds.

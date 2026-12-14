@@ -34,12 +34,7 @@ var fieldOrder = []string{fLibrary, fKind, fID, fName, fYear, fSeason, fEpisodes
 // tally counts a field's checks and successes.
 type tally struct{ ok, n int }
 
-func (t tally) percent() float64 {
-	if t.n == 0 {
-		return 0
-	}
-	return 100 * float64(t.ok) / float64(t.n)
-}
+func (t tally) percent() float64 { return pct(t.ok, t.n) }
 
 // failure is a failed check, anonymised: the field, how it failed, and
 // the path's pattern.
@@ -91,7 +86,7 @@ func score(r *run, lib string, files []*file, languages map[int]string, baseline
 	byPath := map[string]*file{}
 	var entries []analyse.Entry
 	for _, f := range files {
-		if lib != "" && f.title.lib != lib {
+		if lib != "" && libOf(f, r.style) != lib {
 			continue
 		}
 		p := render(f, r.style, plain)
@@ -151,6 +146,9 @@ func score(r *run, lib string, files []*file, languages map[int]string, baseline
 	}
 	slices.SortFunc(ordered, func(a, b *file) int { return a.index - b.index })
 	for _, f := range ordered {
+		if !inFocus(f, r.style) {
+			continue
+		}
 		p := paths[f]
 		w, ok := where[p]
 		t := f.title
@@ -300,7 +298,7 @@ func identity(s style, t *title) string {
 		id += "|" + strconv.Itoa(t.year)
 	}
 	if !s.noIDs && !s.releaseFolders && !s.flat {
-		id += "|" + t.id
+		id += "|" + tagID(t, s)
 	}
 	return id
 }

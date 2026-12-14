@@ -40,6 +40,13 @@ type style struct {
 	anime          bool // episodes named as anime releases: "[GRP] Show - 05 [1080p]"
 	mixed          bool // films and series analysed as one library
 	translated     bool // titles named by one of their TMDB translations or alternative titles (stage 2)
+	idsWrong       bool // ID tags of another title of the same kind
+	idsOtherKind   bool // ID tags of a title of the other kind
+	wrongFolder    bool // one title in ten has a video in the folder of a title of the other kind
+	// focus scores only some files: "moved" (the videos in another
+	// title's folder), "hosts" (the files of the titles that took one in),
+	// "misleading" (the titles whose names read as more than a name).
+	focus string
 }
 
 // year writes a title's year in a folder's or a file's name, with its
@@ -108,38 +115,44 @@ func render(f *file, s style, mode int) string {
 
 	// Folders.
 	var dirs []string
+	host := movedTo(video, s)
+	if host != nil {
+		dirs = hostDirs(video, host, s, mask)
+	}
 	folder := name + s.year(t.year, tkey)
 	if t.idKind != "" && !s.noIDs && !s.releaseFolders {
-		folder += " [" + t.idKind + "-" + t.id + "]"
+		folder += " [" + t.idKind + "-" + tagID(t, s) + "]"
 	}
 	if s.releaseFolders && t.lib == "Films" {
 		folder = releaseName(s, name, t.year, s.noYear, "", t.quality, tkey)
 	} else if s.releaseFolders {
 		folder = dotted(folder)
 	}
-	if s.nestGroup && !s.flat {
-		k := []rune(strings.TrimPrefix(strings.ToUpper(t.name), "THE "))
-		group := "#"
-		if len(k) > 0 && !mask {
-			group = string(k[0])
-		} else if mask {
-			group = "<Letter>"
+	if host == nil {
+		if s.nestGroup && !s.flat {
+			k := []rune(strings.TrimPrefix(strings.ToUpper(t.name), "THE "))
+			group := "#"
+			if len(k) > 0 && !mask {
+				group = string(k[0])
+			} else if mask {
+				group = "<Letter>"
+			}
+			dirs = append(dirs, group)
 		}
-		dirs = append(dirs, group)
-	}
-	if s.flat && s.oneFolder {
-		dirs = append(dirs, "All")
-	}
-	if !s.flat {
-		dirs = append(dirs, folder)
-	}
-	if t.lib == "Series" && !s.flat && !s.noSeason {
-		season := video.season
-		if f.extra != "" && f.extraStyle%2 == 1 {
-			season = t.videos[0].season
+		if s.flat && s.oneFolder {
+			dirs = append(dirs, "All")
 		}
-		if f.extra == "" || f.extraStyle%2 == 1 {
-			dirs = append(dirs, seasonName(s, season, show, tkey))
+		if !s.flat {
+			dirs = append(dirs, folder)
+		}
+		if t.lib == "Series" && !s.flat && !s.noSeason {
+			season := video.season
+			if f.extra != "" && f.extraStyle%2 == 1 {
+				season = t.videos[0].season
+			}
+			if f.extra == "" || f.extraStyle%2 == 1 {
+				dirs = append(dirs, seasonName(s, season, show, tkey))
+			}
 		}
 	}
 
