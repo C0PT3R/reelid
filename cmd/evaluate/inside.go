@@ -25,7 +25,7 @@ import (
 // insideDamage is a damage to what the files say.
 type insideDamage struct {
 	name        string
-	noTags      bool // the title, show and ID tags stripped
+	noTags      bool // every tag stripped: title, show, collection, season, episode, kind, date, IDs
 	wrongTags   bool // every file's title and show tags taken from another title's files
 	noDurations bool // the lengths unknown
 }
@@ -104,7 +104,7 @@ func looker(probes map[string]inside.File, titles []*title, d insideDamage) func
 			return p, false
 		}
 		if d.noTags {
-			p.Title, p.Show, p.TMDB, p.TMDBKind, p.IMDB = "", "", 0, "", ""
+			p = inside.File{Duration: p.Duration, Language: p.Language, Chapters: p.Chapters}
 		}
 		if d.wrongTags {
 			p.Title, p.Show = "", ""

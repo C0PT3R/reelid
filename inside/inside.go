@@ -1,7 +1,8 @@
 // Package inside reads what is inside a video file, as ffprobe tells it
-// (`ffprobe -print_format json -show_format -show_streams -show_chapters`),
-// for what helps say which title the file is: the database IDs and the
-// title its tags carry, its length, and its main audio track's language.
+// (`ffprobe -print_format json -show_format -show_streams -show_chapters`;
+// package probe runs it), for what helps say which title the file is: the
+// database IDs, the title, show, season and episode its tags carry, the
+// kind they claim, its length, and its main audio track's language.
 //
 // None of it is needed: every field is empty when the file doesn't say
 // it, and matching works without any.
@@ -32,6 +33,21 @@ type File struct {
 	// Title and Show are its title and show tags as written: often the
 	// release's name, sometimes an episode's name.
 	Title, Show string
+	// Collection is its collection tag: a series' name, or a film
+	// saga's.
+	Collection string
+	// Season and Episode are the numbers its tags give; 0 when they give
+	// none (a season 0 reads as none).
+	Season, Episode int
+	// Kind is the kind its tags claim: "film" (an MP4 film's media
+	// type, a TMDB or TVDB ID of a film), "series" (a show, a season or
+	// an episode tag, an MP4 TV show's media type, a TMDB or TVDB ID of
+	// a series); "" when they claim none, or claim both.
+	Kind string
+	// Year is the year its date tags give (date, year, date_released):
+	// a film's release year, but on an episode its air date, later than
+	// its series' first year: a title's year only for a film.
+	Year int
 	// Language is its main audio track's language, in two letters
 	// ("fr"); "" when unknown.
 	Language string
@@ -64,20 +80,88 @@ func Parse(data []byte) (File, error) {
 	var f File
 	f.Duration, _ = strconv.ParseFloat(p.Format.Duration, 64)
 	f.Chapters = len(p.Chapters)
+	film, series := false, false
+	yearRank := 0 // date_released before date before year: map order is random
 	for k, v := range p.Format.Tags {
 		v = strings.TrimSpace(v)
-		switch strings.ToLower(k) {
+		if v == "" {
+			continue
+		}
+		// Matroska's tags of a target type come prefixed with it
+		// ("COLLECTION/TMDB"): the collection's are the series'; MOVIE is
+		// level 50's default name, on episodes too, so it says nothing.
+		key := strings.ToLower(k)
+		target := ""
+		if i := strings.LastIndexByte(key, '/'); i >= 0 {
+			target, key = key[:i], key[i+1:]
+		}
+		switch target {
+		case "", "movie":
+		case "collection":
+			// Only its IDs: a collection's title is a saga's as often as
+			// a series'.
+			if !idKey[key] {
+				continue
+			}
+		default:
+			continue // an episode's, a season's, a chapter's
+		}
+		switch key {
 		case "title":
 			f.Title = v
 		case "show":
 			f.Show = v
+			series = true
+		case "collection":
+			f.Collection = v
+		case "season", "season_number":
+			if n := leadingNumber(v); n > 0 {
+				f.Season = n
+			}
+			series = true
+		case "episode", "episode_sort", "episode_id":
+			if n := leadingNumber(v); n > 0 && f.Episode == 0 {
+				f.Episode = n
+			}
+			series = true
+		case "media_type": // MP4's stik
+			switch v {
+			case "9":
+				film = true
+			case "10":
+				series = true
+			}
+		case "date", "year", "date_released":
+			rank := map[string]int{"year": 1, "date": 2, "date_released": 3}[key]
+			if y := leadingNumber(v); y >= 1880 && y <= 2100 && rank > yearRank {
+				f.Year, yearRank = y, rank
+			}
 		case "tmdb", "tmdb_id", "tmdbid":
-			f.TMDBKind, f.TMDB = tmdbID(v)
+			kind, id := tmdbID(v)
+			if id == 0 {
+				continue
+			}
+			if kind == "" && target == "collection" {
+				kind = "tv"
+			}
+			if f.TMDB == 0 || f.TMDBKind == "" && kind != "" {
+				f.TMDBKind, f.TMDB = kind, id
+			}
+			film, series = film || kind == "movie", series || kind == "tv"
+		case "tvdb2": // "movies/73592", "series/430780"
+			kind, _, _ := strings.Cut(strings.ToLower(v), "/")
+			film, series = film || kind == "movies", series || kind == "series"
 		case "imdb", "imdb_id", "imdbid":
 			if m := imdbID.FindString(strings.ToLower(v)); m != "" {
 				f.IMDB = m
 			}
 		}
+	}
+	switch {
+	case film && !series:
+		f.Kind = "film"
+	case series && !film:
+		f.Kind = "series"
 	}
 
 	// The main audio track: the default one, or else the first.
@@ -98,6 +182,21 @@ func Parse(data []byte) (File, error) {
 		f.Language = Language(p.Streams[main].Tags["language"])
 	}
 	return f, nil
+}
+
+// idKey are the tags of database IDs.
+var idKey = map[string]bool{"tmdb": true, "tmdb_id": true, "tmdbid": true, "imdb": true, "imdb_id": true,
+	"imdbid": true, "tvdb2": true}
+
+// leadingNumber is the number a tag's value starts with ("3", "3/10",
+// "2014-03-05"); 0 for none.
+func leadingNumber(v string) int {
+	end := 0
+	for end < len(v) && end < 9 && v[end] >= '0' && v[end] <= '9' {
+		end++
+	}
+	n, _ := strconv.Atoi(v[:end])
+	return n
 }
 
 // imdbID is an IMDb ID.

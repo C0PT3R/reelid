@@ -9,6 +9,7 @@ package analyse
 
 import (
 	"cmp"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -168,6 +169,18 @@ var (
 		"srt": true, "ass": true, "ssa": true, "sub": true, "idx": true, "vtt": true, "sup": true, "smi": true,
 	}
 )
+
+// IsVideo says whether a file's name is a video's, by its extension:
+// the files Analyse takes for videos, and the ones worth probing.
+func IsVideo(name string) bool {
+	return videoExtensions[strings.ToLower(strings.TrimPrefix(path.Ext(name), "."))]
+}
+
+// VideoExtensions are the extensions IsVideo knows, sorted, without
+// their dot.
+func VideoExtensions() []string {
+	return slices.Sorted(maps.Keys(videoExtensions))
+}
 
 // Analyse says what the files of one library are. Paths are relative to
 // the library's folder; folders themselves need not be listed.

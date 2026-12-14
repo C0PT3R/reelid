@@ -462,3 +462,14 @@ func TestSeriesNamedByFiles(t *testing.T) {
 		t.Errorf("names %q, want %q", names, want)
 	}
 }
+
+func TestIsVideo(t *testing.T) {
+	for name, want := range map[string]bool{"a/B.MKV": true, "x.rmvb": true, "x.srt": false, "mkv": false, "x.nfo": false} {
+		if IsVideo(name) != want {
+			t.Errorf("IsVideo(%q) = %v", name, !want)
+		}
+	}
+	if l := VideoExtensions(); len(l) != len(videoExtensions) || !slices.IsSorted(l) {
+		t.Errorf("VideoExtensions() = %v", l)
+	}
+}

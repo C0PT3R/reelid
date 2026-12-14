@@ -21,7 +21,7 @@ func TestParse(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := File{Duration: 5432.5, TMDB: 4821, TMDBKind: "movie", IMDB: "tt0004821",
+	want := File{Duration: 5432.5, TMDB: 4821, TMDBKind: "movie", IMDB: "tt0004821", Kind: "film",
 		Title: "Quiet.Harbor.1998.1080p.BluRay-GRP", Language: "fr", Chapters: 3}
 	if f != want {
 		t.Errorf("got %+v\nwant %+v", f, want)
@@ -78,5 +78,37 @@ func TestReadProbes(t *testing.T) {
 	}
 	if len(probes) != 2 || probes["Films/A/A.mkv"].Duration != 60 || probes["Films/B/B.mkv"].Title != "B" {
 		t.Errorf("got %+v", probes)
+	}
+}
+
+func TestParseKind(t *testing.T) {
+	for _, tt := range []struct {
+		tags string
+		want File
+	}{
+		// Matroska, an episode: show, season and episode, the series' IDs
+		// under COLLECTION, an episode's under EPISODE (not the title's),
+		// MOVIE/ saying nothing; the air date isn't the series' year.
+		{`"TITLE": "Lantern Bay - S02E05", "SHOW": "Lantern Bay", "SEASON": "2", "EPISODE_ID": "5", "DATE": "2021-03-04",
+		  "COLLECTION/TMDB": "79", "EPISODE/TMDB": "555", "COLLECTION/TVDB2": "series/461194", "MOVIE/ENCODER": "Lavf"`,
+			File{Title: "Lantern Bay - S02E05", Show: "Lantern Bay", Season: 2, Episode: 5, TMDB: 79, TMDBKind: "tv", Kind: "series", Year: 2021}},
+		// MP4: a film by its media type, its release date first.
+		{`"title": "Quiet Harbor", "media_type": "9", "year": "1999", "date_released": "1998-05-01"`,
+			File{Title: "Quiet Harbor", Kind: "film", Year: 1998}},
+		{`"media_type": "10", "season_number": "3/10", "episode_sort": "4"`, File{Season: 3, Episode: 4, Kind: "series"}},
+		// A film's TVDB ID; a saga's collection is no series claim.
+		{`"TVDB2": "movies/73592", "COLLECTION": "Harbor Saga", "COLLECTION/TITLE": "Harbor Saga"`,
+			File{Collection: "Harbor Saga", Kind: "film"}},
+		// Both kinds claimed: none.
+		{`"TMDB": "movie/4821", "SHOW": "Lantern Bay"`, File{TMDB: 4821, TMDBKind: "movie", Show: "Lantern Bay"}},
+		{`"SEASON": "0", "EPISODE": "S01E02"`, File{Kind: "series"}},
+	} {
+		f, err := Parse([]byte(`{"format": {"tags": {` + tt.tags + `}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f != tt.want {
+			t.Errorf("%s:\n got %+v\nwant %+v", tt.tags, f, tt.want)
+		}
 	}
 }
