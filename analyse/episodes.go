@@ -221,6 +221,18 @@ func packName(folder string) string {
 	return folder[:m[0]]
 }
 
+// packOnly says whether a folder is a season's only by a marker after a
+// name ("Show.S01.1080p", "Hunting Season 2 (2008)"), not by its whole name
+// ("Season 1", "S01", "Specials"): such a name may be a title's own.
+func packOnly(name string) bool {
+	clean := crossSeed.ReplaceAllString(name, "")
+	if specials[strings.ToLower(strings.TrimSpace(clean))] || seasonWord.MatchString(clean) || seasonS.MatchString(clean) {
+		return false
+	}
+	_, ok := seasonFolder(name)
+	return ok
+}
+
 // specials are the names of season 0's folder.
 var specials = map[string]bool{"specials": true, "special": true, "speciaux": true, "spéciaux": true, "season 0": true}
 

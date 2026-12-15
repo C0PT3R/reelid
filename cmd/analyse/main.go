@@ -6,6 +6,7 @@
 //	analyse -root /media/films films.tsv
 //
 // It prints the analysis as JSON, or a summary with -summary. With
+// -probes, what the videos say of themselves counts too. With
 // -tmdb-token and -tmdb-cache, each title is also matched to TMDB.
 package main
 
@@ -33,7 +34,7 @@ func main() {
 	tokenFile := flag.String("tmdb-token", os.Getenv("TMDB_TOKEN_FILE"), "match the titles to TMDB, with the API read access token in this file (default $TMDB_TOKEN_FILE; none: no matching)")
 	cache := flag.String("tmdb-cache", "", "the folder of TMDB's cached answers (needed for matching)")
 	rate := flag.Float64("rate", 10, "at most this many requests to TMDB a second")
-	probes := flag.String("probes", "", "with matching: what the videos say of themselves, a file of JSON lines {path, probe: ffprobe's JSON} (gzipped if .gz), paths as the listing's")
+	probes := flag.String("probes", "", "what the videos say of themselves, a file of JSON lines {path, probe: ffprobe's JSON} (gzipped if .gz), paths as the listing's")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: analyse [-root folder] [-summary] [listing.tsv]")
 		flag.PrintDefaults()
@@ -56,10 +57,16 @@ func main() {
 		os.Exit(1)
 	}
 	entries = relative(entries, *root)
+	if *probes != "" {
+		if err := addProbes(entries, *probes, *root); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+	}
 	res := analyse.Analyse(entries)
 	var matches []matched
 	if *tokenFile != "" {
-		if matches, err = matchTitles(res, *tokenFile, *cache, *rate, *probes, *root); err != nil {
+		if matches, err = matchTitles(res, *tokenFile, *cache, *rate); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
@@ -144,65 +151,99 @@ func sharedFolder(entries []analyse.Entry) string {
 	return strings.Join(shared, "/")
 }
 
+// addProbes gives each video what its probe says, by its path as the
+// analysis writes it (relative to the root), or as the listing did.
+func addProbes(entries []analyse.Entry, probesFile, root string) error {
+	probes, err := inside.ReadProbes(probesFile)
+	if err != nil {
+		return err
+	}
+	for i, e := range entries {
+		f, ok := probes[e.Path]
+		if !ok && root != "" {
+			f, ok = probes[strings.TrimSuffix(root, "/")+"/"+e.Path]
+		}
+		if ok {
+			entries[i].Inside = &f
+		}
+	}
+	return nil
+}
+
 // matched is a title's TMDB match, by the title's folder (or first file);
-// for a series, where its episodes are in TMDB's order, by path.
+// for a series, where its episodes are in TMDB's order, by path. Reading
+// says, for files read more than one way, which reading won
+// (Result.Ambiguous; 0 is the one in titles).
 type matched struct {
-	Title string `json:"title"`
+	Title   string `json:"title"`
+	Reading int    `json:"reading,omitempty"`
 	match.Result
 	Places map[string]match.Place `json:"places,omitempty"`
 }
 
-// matchTitles matches each title found to TMDB, through a cache; with a
-// probes' file, with what the videos say of themselves too (stage 3).
-func matchTitles(res analyse.Result, tokenFile, cache string, rate float64, probesFile, root string) ([]matched, error) {
+// matchTitles matches each title found to TMDB, through a cache. Files
+// read more than one way are matched in each reading, and the reading
+// that fits best is kept.
+func matchTitles(res analyse.Result, tokenFile, cache string, rate float64) ([]matched, error) {
 	if cache == "" {
 		return nil, fmt.Errorf("-tmdb-cache: say where TMDB's answers are kept")
-	}
-	var probes map[string]inside.File
-	if probesFile != "" {
-		var err error
-		if probes, err = inside.ReadProbes(probesFile); err != nil {
-			return nil, err
-		}
-	}
-	// A probe's path, as the analysis writes it: relative to the root.
-	look := func(p string) (inside.File, bool) {
-		f, ok := probes[p]
-		if !ok && root != "" {
-			f, ok = probes[strings.TrimSuffix(root, "/")+"/"+p]
-		}
-		return f, ok
 	}
 	token, err := tmdb.ReadToken(tokenFile)
 	if err != nil {
 		return nil, err
 	}
 	client := tmdb.NewClient(token, cache, rate)
+	ctx := context.Background()
+	results := map[*analyse.Title]match.Result{}
+	// The titles read otherwise: in their place, the reading that won.
+	instead := map[*analyse.Title][]*analyse.Title{}
+	reading := map[*analyse.Title]int{}
+	for _, rs := range res.Ambiguous {
+		all := make([][]match.Result, len(rs))
+		for i, titles := range rs {
+			for _, t := range titles {
+				r, err := match.Match(ctx, client, match.QueryOf(t))
+				if err != nil {
+					return nil, err
+				}
+				all[i] = append(all[i], r)
+				results[t] = r
+			}
+		}
+		won := match.Pick(rs, all)
+		for _, t := range rs[0] {
+			instead[t] = nil
+		}
+		instead[rs[0][0]] = rs[won]
+		for _, t := range rs[won] {
+			reading[t] = won
+		}
+	}
 	out := make([]matched, 0, len(res.Titles))
-	for _, t := range res.Titles {
-		q := match.QueryOf(t)
-		if probes != nil {
-			match.AddInside(&q, t, look)
+	for _, first := range res.Titles {
+		titles := []*analyse.Title{first}
+		if in, ok := instead[first]; ok {
+			titles = in
 		}
-		r, err := match.Match(context.Background(), client, q)
-		if err != nil {
-			return nil, err
-		}
-		where := t.Folder
-		if where == "" && len(t.Videos) > 0 {
-			where = t.Videos[0].Path
-		}
-		m := matched{Title: where, Result: r}
-		if r.Best != nil && r.Best.Kind == tmdb.TV && t.Kind == analyse.Show {
-			lookup := look
-			if probes == nil {
-				lookup = nil
+		for _, t := range titles {
+			r, done := results[t]
+			if !done {
+				if r, err = match.Match(ctx, client, match.QueryOf(t)); err != nil {
+					return nil, err
+				}
 			}
-			if m.Places, err = match.Places(context.Background(), client, t, r.Best.ID, lookup); err != nil {
-				return nil, err
+			where := t.Folder
+			if where == "" && len(t.Videos) > 0 {
+				where = t.Videos[0].Path
 			}
+			m := matched{Title: where, Reading: reading[t], Result: r}
+			if r.Best != nil && r.Best.Kind == tmdb.TV && t.Kind == analyse.Show {
+				if m.Places, err = match.Places(ctx, client, t, r.Best.ID); err != nil {
+					return nil, err
+				}
+			}
+			out = append(out, m)
 		}
-		out = append(out, m)
 	}
 	fmt.Fprintf(os.Stderr, "TMDB: %d requests made, %d answers from the cache\n", client.Requests(), client.Hits())
 	return out, nil
@@ -234,4 +275,5 @@ func printSummary(res analyse.Result) {
 	fmt.Printf("extras:     %d\n", extras)
 	fmt.Printf("subtitles:  %d attached, %d unattached files\n", subtitles, len(res.Unattached))
 	fmt.Printf("ignored:    %d\n", len(res.Ignored))
+	fmt.Printf("read twice: %d sets of files\n", len(res.Ambiguous))
 }

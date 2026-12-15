@@ -23,36 +23,38 @@ import (
 // File is what one video file says of itself.
 type File struct {
 	// Duration is the file's length in seconds; 0 when unknown.
-	Duration float64
+	Duration float64 `json:"duration,omitempty"`
 	// TMDB is the TMDB ID its tags give, with its kind when they say it
 	// ("movie", "tv"; "" when they don't); 0 for none.
-	TMDB     int
-	TMDBKind string
+	TMDB     int    `json:"tmdb,omitempty"`
+	TMDBKind string `json:"tmdbKind,omitempty"`
 	// IMDB is the IMDb ID its tags give ("tt7654321"); "" for none.
-	IMDB string
+	IMDB string `json:"imdb,omitempty"`
 	// Title and Show are its title and show tags as written: often the
 	// release's name, sometimes an episode's name.
-	Title, Show string
+	Title string `json:"title,omitempty"`
+	Show  string `json:"show,omitempty"`
 	// Collection is its collection tag: a series' name, or a film
 	// saga's.
-	Collection string
+	Collection string `json:"collection,omitempty"`
 	// Season and Episode are the numbers its tags give; 0 when they give
 	// none (a season 0 reads as none).
-	Season, Episode int
+	Season  int `json:"season,omitempty"`
+	Episode int `json:"episode,omitempty"`
 	// Kind is the kind its tags claim: "film" (an MP4 film's media
 	// type, a TMDB or TVDB ID of a film), "series" (a show, a season or
 	// an episode tag, an MP4 TV show's media type, a TMDB or TVDB ID of
 	// a series); "" when they claim none, or claim both.
-	Kind string
+	Kind string `json:"kind,omitempty"`
 	// Year is the year its date tags give (date, year, date_released):
 	// a film's release year, but on an episode its air date, later than
 	// its series' first year: a title's year only for a film.
-	Year int
+	Year int `json:"year,omitempty"`
 	// Language is its main audio track's language, in two letters
 	// ("fr"); "" when unknown.
-	Language string
+	Language string `json:"language,omitempty"`
 	// Chapters is how many chapters it has.
-	Chapters int
+	Chapters int `json:"chapters,omitempty"`
 }
 
 // probe is the part of ffprobe's JSON that is read.

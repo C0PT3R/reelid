@@ -8,6 +8,7 @@ import (
 
 	"github.com/C0PT3R/reelid/analyse"
 	"github.com/C0PT3R/reelid/inside"
+	"github.com/C0PT3R/reelid/sidecar"
 	"github.com/C0PT3R/reelid/tmdb"
 )
 
@@ -294,19 +295,19 @@ func TestMatchInside(t *testing.T) {
 	}
 }
 
-func TestAddInside(t *testing.T) {
-	title := &analyse.Title{Kind: analyse.Show, Name: "Harbor Lights", Videos: []*analyse.Video{
-		{Path: "a", Season: 1, Episodes: []int{1}}, {Path: "b", Season: 1, Episodes: []int{2}},
-		{Path: "c", Season: 1, Episodes: []int{3, 4}}, {Path: "d", Season: 1, Episodes: []int{5}},
-	}}
+func TestQueryOfInside(t *testing.T) {
 	files := map[string]inside.File{
 		"a": {Duration: 1400, Title: "Harbor.Lights.S01E01.720p.WEB-GRP", Language: "en", TMDB: 32, TMDBKind: "tv"},
 		"b": {Duration: 1450, Title: "The Second One", Language: "en"},
 		"c": {Duration: 2900, Title: "Harbor.Lights.S01E03E04.720p.WEB-GRP", Language: "en"},
 		"d": {Duration: 1420, Title: "Harbor.Lights.S01E05.720p.WEB-GRP", Language: "fr"},
 	}
+	in := func(p string) *inside.File { f := files[p]; return &f }
+	title := &analyse.Title{Kind: analyse.Show, Name: "Harbor Lights", Videos: []*analyse.Video{
+		{Path: "a", Season: 1, Episodes: []int{1}, Inside: in("a")}, {Path: "b", Season: 1, Episodes: []int{2}, Inside: in("b")},
+		{Path: "c", Season: 1, Episodes: []int{3, 4}, Inside: in("c")}, {Path: "d", Season: 1, Episodes: []int{5}, Inside: in("d")},
+	}}
 	q := QueryOf(title)
-	AddInside(&q, title, func(p string) (inside.File, bool) { f, ok := files[p]; return f, ok })
 	if q.TMDB != 32 || q.TMDBKind != tmdb.TV {
 		t.Errorf("ID: got %d %q", q.TMDB, q.TMDBKind)
 	}
@@ -315,6 +316,47 @@ func TestAddInside(t *testing.T) {
 	}
 	if len(q.Lengths) != 3 || q.Lengths[Episode{1, 2}] != 1450 {
 		t.Errorf("lengths: got %v, want the three one-episode files", q.Lengths)
+	}
+
+	// A film's title tag read as a film's name, though a season's marker
+	// is in it; the .nfo's ID where the paths and tags give none.
+	film := &analyse.Title{Kind: analyse.Film, Name: "Hunting Season 2", Year: 2008, Videos: []*analyse.Video{
+		{Path: "f", Inside: &inside.File{Duration: 4560, Title: "Hunting Season 2 (2008) MULTI 1080p x265-GRP"},
+			NFO: &analyse.NFO{Path: "f.nfo", NFO: sidecar.NFO{TMDB: 77, TMDBKind: "movie"}}},
+	}}
+	q = QueryOf(film)
+	if len(q.Tagged) != 1 || q.Tagged[0] != (Named{"Hunting Season 2", 2008}) || q.Runtime != 4560 {
+		t.Errorf("tagged %+v runtime %v: want the tag's whole name, and the length", q.Tagged, q.Runtime)
+	}
+	if q.TMDB != 77 || q.TMDBKind != tmdb.Movie {
+		t.Errorf("ID: got %d %q, want the .nfo's", q.TMDB, q.TMDBKind)
+	}
+	// An episode's .nfo gives its own IDs, not the series'.
+	show := &analyse.Title{Kind: analyse.Show, Name: "Harbor Lights", Videos: []*analyse.Video{
+		{Path: "e", Season: 1, Episodes: []int{1}, NFO: &analyse.NFO{Path: "e.nfo", NFO: sidecar.NFO{OfEpisode: true, TMDB: 901}}},
+	}}
+	if q := QueryOf(show); q.TMDB != 0 {
+		t.Errorf("ID: got %d from an episode's .nfo", q.TMDB)
+	}
+}
+
+func TestPick(t *testing.T) {
+	one := func(n int) *analyse.Title { return &analyse.Title{Videos: make([]*analyse.Video, n)} }
+	res := func(c Confidence, score int) Result { return Result{Confidence: c, Best: &Candidate{Score: score}} }
+	for _, tt := range []struct {
+		name     string
+		readings analyse.Readings
+		results  [][]Result
+		want     int
+	}{
+		{"sure beats to check", analyse.Readings{{one(1)}, {one(1)}}, [][]Result{{res(Check, 80)}, {res(Sure, 70)}}, 1},
+		{"both sure: the higher score", analyse.Readings{{one(1)}, {one(1)}}, [][]Result{{res(Sure, 65)}, {res(Sure, 70)}}, 1},
+		{"a tie keeps the first", analyse.Readings{{one(1)}, {one(1)}}, [][]Result{{res(Sure, 70)}, {res(Sure, 70)}}, 0},
+		{"per video", analyse.Readings{{one(2)}, {one(1), one(1)}}, [][]Result{{res(Sure, 70)}, {res(Sure, 90), {Confidence: None}}}, 0},
+	} {
+		if got := Pick(tt.readings, tt.results); got != tt.want {
+			t.Errorf("%s: got %d, want %d", tt.name, got, tt.want)
+		}
 	}
 }
 

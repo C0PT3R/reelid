@@ -3,6 +3,7 @@ package analyse
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -367,20 +368,21 @@ func TestMixed(t *testing.T) {
 func TestParseNameExported(t *testing.T) {
 	tests := []struct {
 		in   string
-		name string
-		year int
+		want []NameReading
 	}{
-		{"Quiet.Harbor.1998.1080p.BluRay.x264-GRP", "Quiet Harbor", 1998},
-		{"Quiet Harbor (1998)", "Quiet Harbor", 1998},
-		{"Northern.Line.S01E02.The.Signal.720p.WEB", "Northern Line", 0},
-		{"Northern Line - 1x02 - The Signal", "Northern Line", 0},
-		{"The Copper Lantern", "The Copper Lantern", 0},
-		{"  ", "", 0},
+		{"Quiet.Harbor.1998.1080p.BluRay.x264-GRP", []NameReading{{Name: "Quiet Harbor", Year: 1998}}},
+		{"Quiet Harbor (1998)", []NameReading{{Name: "Quiet Harbor", Year: 1998}}},
+		{"Northern.Line.S01E02.The.Signal.720p.WEB", []NameReading{{Kind: Show, Name: "Northern Line"}}},
+		{"Northern Line - 1x02 - The Signal", []NameReading{{Kind: Show, Name: "Northern Line"}}},
+		{"The Copper Lantern", []NameReading{{Name: "The Copper Lantern"}}},
+		{"  ", nil},
+		// A season's marker that may be the name's own: both readings.
+		{"Hunting Season 2 (2008) MULTI 1080p x265-GRP", []NameReading{{Kind: Show, Name: "Hunting"}, {Name: "Hunting Season 2", Year: 2008}}},
+		{"Lantern.Bay.S02.1080p.WEB-GRP", []NameReading{{Kind: Show, Name: "Lantern Bay"}, {Name: "Lantern Bay S02"}}},
 	}
 	for _, tt := range tests {
-		name, year, _ := ParseName(tt.in)
-		if name != tt.name || year != tt.year {
-			t.Errorf("ParseName(%q) = %q, %d; want %q, %d", tt.in, name, year, tt.name, tt.year)
+		if got := ParseName(tt.in); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("ParseName(%q) = %+v; want %+v", tt.in, got, tt.want)
 		}
 	}
 }

@@ -26,6 +26,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/C0PT3R/reelid/inside"
 	"github.com/C0PT3R/reelid/tmdb"
 )
 
@@ -84,7 +85,7 @@ func main() {
 	samples := flag.Int("samples", 0, "print this many anonymous path patterns per damage, to see what it does")
 	debug := flag.String("debug", "", "write failures with their REAL paths to this file (keep it private, outside the repository)")
 	stage := flag.Int("stage", 1, "1: the paths' analysis; 2: matching to TMDB (asks TMDB, see -tmdb-token); 3: matching with what the files say too (see -probes)")
-	probes := flag.String("probes", "", "stage 3 (required) and -real (optional): the videos' ffprobe answers, one JSON line each (path, probe), gzipped or not")
+	probes := flag.String("probes", "", "stage 3 (required), stage 1 and -real (optional): the videos' ffprobe answers, one JSON line each (path, probe), gzipped or not")
 	cache := flag.String("tmdb-cache", "", "stages 2 and 3, and -real: the folder of TMDB's cached answers (required; keep it private)")
 	tokenFile := flag.String("tmdb-token", os.Getenv("TMDB_TOKEN_FILE"), "stage 2: the file holding TMDB's API read access token (default $TMDB_TOKEN_FILE)")
 	offline := flag.Bool("offline", false, "stage 2: answer from the cache only, never ask TMDB")
@@ -164,6 +165,16 @@ func main() {
 		return
 	}
 
+	// Stage 1 with probes: what the files say counts too.
+	var look func(*file) (inside.File, bool)
+	if *probes != "" {
+		read, err := inside.ReadProbes(*probes)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		look = looker(read, c.titles, intact)
+	}
 	languages := map[int]string{}
 	var runs []*run
 	for _, s := range damages {
@@ -178,7 +189,7 @@ func main() {
 			libs = []string{""}
 		}
 		for _, lib := range libs {
-			score(r, lib, files, languages, s.name == "baseline")
+			score(r, lib, files, languages, s.name == "baseline", look)
 		}
 		runs = append(runs, r)
 		if dbg != nil {

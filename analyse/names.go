@@ -2,6 +2,7 @@ package analyse
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -70,7 +71,13 @@ var (
 )
 
 // parseName reads a folder name or a file name without its extension.
-func parseName(s string) named {
+func parseName(s string) named { return parseNameAs(s, true) }
+
+// parseNameAs reads a name; packs says whether a season pack's marker
+// ends the name ("Show.S01.1080p" is "Show"), or is the name's own
+// ("Hunting Season 2 (2008)" is "Hunting Season 2"): a folder read as a
+// title's, not a season's.
+func parseNameAs(s string, packs bool) named {
 	var n named
 	n.ids.TMDB = numberID(tmdbTag, s)
 	n.ids.TVDB = numberID(tvdbTag, s)
@@ -129,7 +136,7 @@ func parseName(s string) named {
 	// A season pack's marker ends the name too ("Show.S01.MULTi", "Show -
 	// Saison 2"); a year after it is the season's, not the title's
 	// ("Show.S02.2012.1080p").
-	if m := seasonPack.FindStringIndex(s); m != nil && m[0] < nameEnd && hasName(s[:m[0]]) {
+	if m := seasonPack.FindStringIndex(s); packs && m != nil && m[0] < nameEnd && hasName(s[:m[0]]) {
 		nameEnd, restStart, n.year = m[0], m[0], 0
 	}
 	n.name = cleanName(s[:nameEnd])
@@ -408,16 +415,42 @@ func sameTitle(a, b named) bool {
 	return kb == ka || strings.HasPrefix(kb, ka+" ")
 }
 
+// NameReading is one way to read a name: the title's name, year and
+// IDs, and the kind the reading makes it: Show when it reads a season's
+// or an episode's numbers after the name, "" when it says none.
+type NameReading struct {
+	Kind TitleKind `json:"kind,omitempty"`
+	Name string    `json:"name"`
+	Year int       `json:"year,omitempty"`
+	IDs  IDs       `json:"ids"`
+}
+
 // ParseName reads a name that isn't a path: a title tag inside a file,
 // often the release's own name ("Name.2002.1080p.BluRay-GRP",
 // "Show.S01E02.Episode.720p", "Name (2002)"). It gives the title's name
 // and year as stage 1 reads them from a file name, without what follows
-// an episode's numbers ("" and 0 when it finds none).
-func ParseName(s string) (name string, year int, ids IDs) {
+// an episode's numbers. A name read two ways gives both readings: a
+// season's marker that may be the name's own ("Hunting Season 2 (2008)
+// 1080p" is season 2 of "Hunting", or the film "Hunting Season 2" of 2008),
+// the season's first. None when it finds no name.
+func ParseName(s string) []NameReading {
 	s = strings.TrimSpace(s)
-	if m, ok := findEpisode(s, false); ok {
-		s = s[:m.start]
+	var out []NameReading
+	add := func(kind TitleKind, n named) {
+		if Key(n.name) != "" && !slices.ContainsFunc(out, func(r NameReading) bool { return r.Name == n.name && r.Year == n.year }) {
+			out = append(out, NameReading{Kind: kind, Name: n.name, Year: n.year, IDs: n.ids})
+		}
 	}
-	n := parseName(s)
-	return n.name, n.year, n.ids
+	if m, ok := findEpisode(s, false); ok {
+		add(Show, parseName(s[:m.start]))
+		return out
+	}
+	cut, whole := parseName(s), parseNameAs(s, false)
+	if cut.name == whole.name && cut.year == whole.year {
+		add("", cut)
+		return out
+	}
+	add(Show, cut)
+	add("", whole)
+	return out
 }

@@ -9,9 +9,11 @@
 // The best is taken, and said "sure" when it is clearly the one;
 // otherwise the close candidates come with it, to check.
 //
-// Stage 3 (AddInside) weighs what the files say of themselves too, when
-// it is known: their ID tags, their lengths against TMDB's, and their
-// title tags as other names (see inside.go).
+// Stage 3 weighs what the files say of themselves too, when the title's
+// videos carry it (analyse.Video.Inside): their ID tags, their lengths
+// against TMDB's, and their title tags as other names; and the IDs its
+// .nfo files give (see inside.go). Files read two ways (analyse's
+// Readings) are matched in each reading, and Pick says which fits.
 package match
 
 import (
@@ -37,8 +39,9 @@ type Query struct {
 	// each season (season 0 is specials).
 	Episodes map[int]int
 
-	// What else is known, from the paths' ID tags or from inside the
-	// files (see AddInside); every one is optional.
+	// What else is known, from the paths' ID tags, from inside the
+	// files or from their .nfo files (see QueryOf); every one is
+	// optional.
 	//
 	// TMDB and IMDB are the title's IDs (TMDBKind "" when the kind isn't
 	// said).
@@ -837,7 +840,8 @@ func abs(n int) int {
 }
 
 // QueryOf is the query for an analysed title: its kind, name and year,
-// and a series' highest episode number per season.
+// a series' highest episode number per season, and what its files and
+// .nfo files say (see inside.go).
 func QueryOf(t *analyse.Title) Query {
 	q := Query{Kind: t.Kind, Name: t.Name, Year: t.Year}
 	if id, err := strconv.Atoi(t.IDs.TMDB); err == nil && id > 0 {
@@ -863,5 +867,39 @@ func QueryOf(t *analyse.Title) Query {
 			q.Episodes[v.Season] = max(q.Episodes[v.Season], last)
 		}
 	}
+	addInside(&q, t)
 	return q
+}
+
+// Pick says which reading of some files fits TMDB best: results[i][j] is
+// the match of readings[i][j]. A reading is worth the share of its
+// videos in sure matches, then their matches' mean score (per video);
+// the first reading stays unless another is worth more.
+func Pick(readings analyse.Readings, results [][]Result) int {
+	worth := func(i int) (float64, float64) {
+		videos, sure, score := 0, 0, 0
+		for j, t := range readings[i] {
+			n := len(t.Videos)
+			videos += n
+			r := results[i][j]
+			if r.Confidence == Sure {
+				sure += n
+			}
+			if r.Best != nil {
+				score += n * r.Best.Score
+			}
+		}
+		if videos == 0 {
+			return 0, 0
+		}
+		return float64(sure) / float64(videos), float64(score) / float64(videos)
+	}
+	best := 0
+	bs, bm := worth(0)
+	for i := 1; i < len(readings); i++ {
+		if s, m := worth(i); s > bs || s == bs && m > bm {
+			best, bs, bm = i, s, m
+		}
+	}
+	return best
 }

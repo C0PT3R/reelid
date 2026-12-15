@@ -83,10 +83,13 @@ for _, t := range res.Titles {
 }
 ```
 
-- `analyse`: what the paths say. A pure function: nothing read, nothing asked.
-- `match`: the TMDB match (`Match`), what the files say (`AddInside`, from
-  ffprobe's JSON), which TMDB episodes each video is (`Places`: their IDs,
-  and their place in TMDB's default order).
+- `analyse`: what the paths say, with what the caller read of the files
+  (`Entry.Inside`, an .nfo's `Entry.Data`). A pure function: nothing
+  opened, nothing asked. Names read two ways keep both readings
+  (`Result.Ambiguous`).
+- `match`: the TMDB match (`Match`, with what the files say), the reading
+  that fits best (`Pick`), which TMDB episodes each video is (`Places`:
+  their IDs, and their place in TMDB's default order).
 - `tmdb`: TMDB's API behind a disk cache and a rate limit.
 - `inside`: reading ffprobe's JSON.
 

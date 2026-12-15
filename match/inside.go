@@ -13,7 +13,7 @@ import (
 )
 
 // Stage 3: what the files say of themselves (see package inside), weighed
-// beside what the paths say. Every signal is optional: a query without
+// beside what the paths say, and the IDs their .nfo files give. Every signal is optional: a query without
 // any is matched as in stage 2.
 //
 // The weights below were tuned on the evaluator (cmd/evaluate -stage 3),
@@ -85,28 +85,21 @@ type Episode struct{ Season, Number int }
 // a sign of a film or an episode they say less than the length (films
 // from 0 to 30+ chapters, episodes too).
 
-// AddInside adds to q what the title's files say of themselves; look
-// gives what one video says (false when it isn't known). IDs the paths
-// gave are kept over the tags'.
-func AddInside(q *Query, t *analyse.Title, look func(path string) (inside.File, bool)) {
+// addInside adds to q what the title's files say of themselves
+// (Video.Inside), and what its .nfo files say. IDs the paths gave are
+// kept over the tags', and the tags' over the .nfo files'.
+func addInside(q *Query, t *analyse.Title) {
 	var files []inside.File
 	var videos []*analyse.Video
 	for _, v := range t.Videos {
-		if f, ok := look(v.Path); ok {
-			files = append(files, f)
+		if v.Inside != nil {
+			files = append(files, *v.Inside)
 			videos = append(videos, v)
 		}
-	}
-	if len(files) == 0 {
-		return
 	}
 
 	// IDs: the one most files give, when no file gives another.
 	if q.TMDB == 0 {
-		type kid struct {
-			kind string
-			id   int
-		}
 		ids := agreed(files, func(f inside.File) (kid, bool) { return kid{f.TMDBKind, f.TMDB}, f.TMDB > 0 })
 		if ids.id > 0 {
 			q.TMDB, q.TMDBKind = ids.id, tmdb.Kind(ids.kind)
@@ -115,17 +108,18 @@ func AddInside(q *Query, t *analyse.Title, look func(path string) (inside.File, 
 	if q.IMDB == "" {
 		q.IMDB = agreed(files, func(f inside.File) (string, bool) { return f.IMDB, f.IMDB != "" })
 	}
+	addNFOs(q, t)
 
-	// Names: the show tag's, and the title tag's read as a release name.
-	// A series' title tags are often its episodes' names: only a name
-	// most of its tagged episodes share counts.
+	// Names: the show tag's, and the title tag's read as a release name,
+	// as the title's kind reads it. A series' title tags are often its
+	// episodes' names: only a name most of its tagged episodes share
+	// counts.
 	for _, tag := range []func(inside.File) string{
 		func(f inside.File) string { return f.Show },
 		func(f inside.File) string { return f.Title },
 	} {
 		n, share := commonest(files, func(f inside.File) (Named, bool) {
-			name, year, _ := analyse.ParseName(tag(f))
-			return Named{name, year}, analyse.Key(name) != ""
+			return tagName(tag(f), t.Kind)
 		})
 		if share > 0.5 && !slices.Contains(q.Tagged, n) {
 			q.Tagged = append(q.Tagged, n)
@@ -151,10 +145,57 @@ func AddInside(q *Query, t *analyse.Title, look func(path string) (inside.File, 
 	}
 }
 
-// agreed is the value most files give, when no more than a third of
+// kid is a TMDB ID with its kind.
+type kid struct {
+	kind string
+	id   int
+}
+
+// addNFOs adds the IDs the title's .nfo files give (its videos' and its
+// own, an episode's aside: its IDs are the episode's), where the paths
+// and tags gave none.
+func addNFOs(q *Query, t *analyse.Title) {
+	var nfos []analyse.NFO
+	for _, v := range t.Videos {
+		if v.NFO != nil {
+			nfos = append(nfos, *v.NFO)
+		}
+	}
+	nfos = append(nfos, t.NFOs...)
+	nfos = slices.DeleteFunc(nfos, func(n analyse.NFO) bool { return n.OfEpisode })
+	if q.TMDB == 0 {
+		ids := agreed(nfos, func(n analyse.NFO) (kid, bool) { return kid{n.TMDBKind, n.TMDB}, n.TMDB > 0 })
+		if ids.id > 0 {
+			q.TMDB, q.TMDBKind = ids.id, tmdb.Kind(ids.kind)
+		}
+	}
+	if q.IMDB == "" {
+		q.IMDB = agreed(nfos, func(n analyse.NFO) (string, bool) { return n.IMDB, n.IMDB != "" })
+	}
+}
+
+// tagName is a tag's name as a title of kind reads it: a film the whole
+// name ("Hunting Season 2 (2008)"), a series its name before a season's
+// marker ("Hunting", season 2).
+func tagName(s string, kind analyse.TitleKind) (Named, bool) {
+	readings := analyse.ParseName(s)
+	if len(readings) == 0 {
+		return Named{}, false
+	}
+	r := readings[0]
+	for _, o := range readings {
+		if o.Kind == kind || kind == analyse.Film && o.Kind == "" {
+			r = o
+			break
+		}
+	}
+	return Named{r.Name, r.Year}, true
+}
+
+// agreed is the value most items give, when no more than a third of
 // those that give one give another; the zero value otherwise.
-func agreed[T comparable](files []inside.File, value func(inside.File) (T, bool)) T {
-	v, share := commonest(files, value)
+func agreed[F any, T comparable](items []F, value func(F) (T, bool)) T {
+	v, share := commonest(items, value)
 	if share < 2.0/3 {
 		var zero T
 		return zero
@@ -162,13 +203,13 @@ func agreed[T comparable](files []inside.File, value func(inside.File) (T, bool)
 	return v
 }
 
-// commonest is the value most files give, and the share of the files
+// commonest is the value most items give, and the share of the items
 // giving one that give it (0 when none does).
-func commonest[T comparable](files []inside.File, value func(inside.File) (T, bool)) (T, float64) {
+func commonest[F any, T comparable](items []F, value func(F) (T, bool)) (T, float64) {
 	counts := map[T]int{}
 	var order []T
 	n := 0
-	for _, f := range files {
+	for _, f := range items {
 		if v, ok := value(f); ok {
 			if counts[v] == 0 {
 				order = append(order, v)

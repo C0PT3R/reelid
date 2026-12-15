@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/C0PT3R/reelid/analyse"
+	"github.com/C0PT3R/reelid/inside"
 )
 
 // Scoring one run: the damaged library analysed, and each field of each
@@ -27,9 +28,12 @@ const (
 	fSubLang  = "sub-language"
 	fExtra    = "extra"
 	fVersion  = "version"
+	// fReading is, for the videos read two ways, whether one of their
+	// readings has the kind and name right.
+	fReading = "a-reading"
 )
 
-var fieldOrder = []string{fLibrary, fKind, fID, fName, fYear, fSeason, fEpisodes, fGrouping, fAll, fSubtitle, fSubLang, fExtra, fVersion}
+var fieldOrder = []string{fLibrary, fKind, fID, fName, fYear, fSeason, fEpisodes, fGrouping, fAll, fSubtitle, fSubLang, fExtra, fVersion, fReading}
 
 // tally counts a field's checks and successes.
 type tally struct{ ok, n int }
@@ -81,7 +85,8 @@ type found struct {
 
 // score analyses the damaged library lib and scores it. languages are the
 // baseline's subtitle languages by file index; a baseline run fills them.
-func score(r *run, lib string, files []*file, languages map[int]string, baseline bool) {
+// look, when given, says what a key file says of itself (see stage3).
+func score(r *run, lib string, files []*file, languages map[int]string, baseline bool, look func(*file) (inside.File, bool)) {
 	paths := map[*file]string{}
 	byPath := map[string]*file{}
 	var entries []analyse.Entry
@@ -95,9 +100,26 @@ func score(r *run, lib string, files []*file, languages map[int]string, baseline
 		}
 		byPath[p] = f
 		paths[f] = p
-		entries = append(entries, analyse.Entry{Path: p, Size: f.size})
+		e := analyse.Entry{Path: p, Size: f.size}
+		if look != nil {
+			if in, ok := look(f); ok {
+				e.Inside = &in
+			}
+		}
+		entries = append(entries, e)
 	}
 	res := analyse.Analyse(entries)
+	// The videos read two ways: their titles in every reading.
+	readings := map[string][]*analyse.Title{}
+	for _, rs := range res.Ambiguous {
+		for _, reading := range rs {
+			for _, t := range reading {
+				for _, v := range t.Videos {
+					readings[v.Path] = append(readings[v.Path], t)
+				}
+			}
+		}
+	}
 	where := map[string]found{}
 	for _, t := range res.Titles {
 		for _, list := range [][]*analyse.Video{t.Videos, t.Extras} {
@@ -188,6 +210,9 @@ func score(r *run, lib string, files []*file, languages map[int]string, baseline
 				r.check(fVersion, good, f, how, p, "")
 			}
 			scoreVideo(r, f, p, w, ok, members, sizes)
+			if ts, read := readings[p]; read {
+				r.check(fReading, slices.ContainsFunc(ts, func(t *analyse.Title) bool { return rightTitle(f, t) }), f, "no reading", p, "")
+			}
 		}
 	}
 }
@@ -288,6 +313,16 @@ func scoreVideo(r *run, f *file, p string, w found, ok bool, members map[*analys
 	}
 	check(fGrouping, !split && !merged, how, "")
 	r.check(fAll, all, f, "", p, "")
+}
+
+// rightTitle says whether an analysed title has a key video's kind and
+// its title's name.
+func rightTitle(f *file, at *analyse.Title) bool {
+	if (at.Kind == analyse.Show) != (f.title.lib == "Series") {
+		return false
+	}
+	got := analyse.Key(at.Name)
+	return got == analyse.Key(f.title.name) || f.show != "" && got == analyse.Key(strings.ReplaceAll(f.show, "("+strconv.Itoa(f.title.year)+")", ""))
 }
 
 // identity is what tells a title from others once damaged: its name, and

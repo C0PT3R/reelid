@@ -10,7 +10,6 @@ import (
 	"strings"
 
 	"github.com/C0PT3R/reelid/analyse"
-	"github.com/C0PT3R/reelid/inside"
 	"github.com/C0PT3R/reelid/tmdb"
 )
 
@@ -98,9 +97,9 @@ type file struct {
 }
 
 // Places says where each of a series' videos (by path) is in TMDB's
-// default order; id is the series' TMDB ID, look what a video says of
-// itself (its length), when known.
-func Places(ctx context.Context, src tmdb.Source, t *analyse.Title, id int, look func(path string) (inside.File, bool)) (map[string]Place, error) {
+// default order; id is the series' TMDB ID. A video's length, when it
+// says it (Video.Inside), helps place it.
+func Places(ctx context.Context, src tmdb.Source, t *analyse.Title, id int) (map[string]Place, error) {
 	out := map[string]Place{}
 	d, err := src.Details(ctx, tmdb.TV, id)
 	if errors.Is(err, tmdb.ErrNotFound) {
@@ -122,10 +121,8 @@ func Places(ctx context.Context, src tmdb.Source, t *analyse.Title, id int, look
 			continue
 		}
 		f := file{v: v}
-		if look != nil {
-			if in, ok := look(v.Path); ok && in.Duration > 0 {
-				f.minutes = in.Duration / 60
-			}
+		if v.Inside != nil && v.Inside.Duration > 0 {
+			f.minutes = v.Inside.Duration / 60
 		}
 		if _, ok := bySeason[v.Season]; !ok {
 			order = append(order, v.Season)

@@ -78,6 +78,7 @@ type matchRun struct {
 	none              int
 	renamed           int  // titles the translated damage renamed
 	focus             bool // only some titles scored (see titleInFocus)
+	readSets, readWon int  // files read two ways (sets), and those another reading won
 	hard              map[string]*hardCase
 	debug             []string
 	// wrong are the titles matched wrong, with their pattern.
@@ -232,8 +233,9 @@ func (m *matcher) match(ctx context.Context, q match.Query) (match.Result, error
 
 // runMatch damages the key as s says, analyses it, matches each title
 // found, and scores the matches against the key's IDs. With look (what
-// a key file says of itself, see stage3), each title is also matched
-// with what its files say, and scored apart: stage 3 beside stage 2.
+// a key file says of itself, see stage3), the library is analysed again
+// with what its files say, each title matched so too and scored apart:
+// stage 3 beside stage 2.
 func (m *matcher) runMatch(ctx context.Context, c *corpus, s style, look func(*file) (inside.File, bool)) (r, r3 *matchRun, err error) {
 	r = newMatchRun(s.name)
 	r.focus = s.focus != ""
@@ -247,8 +249,9 @@ func (m *matcher) runMatch(ctx context.Context, c *corpus, s style, look func(*f
 		libs = []string{""}
 	}
 	for _, lib := range libs {
-		// The damaged library, analysed.
-		var entries []analyse.Entry
+		// The damaged library, analysed: by its paths, and with what its
+		// files say.
+		var entries, entries3 []analyse.Entry
 		fileOf := map[string]*file{}
 		for _, f := range files {
 			if lib != "" && libOf(f, s) != lib {
@@ -259,75 +262,126 @@ func (m *matcher) runMatch(ctx context.Context, c *corpus, s style, look func(*f
 				continue
 			}
 			fileOf[p] = f
-			entries = append(entries, analyse.Entry{Path: p, Size: f.size})
-		}
-		res := analyse.Analyse(entries)
-
-		// Each key title's analysed title: where most of its videos are.
-		counts := map[*title]map[*analyse.Title]int{}
-		for _, at := range res.Titles {
-			for _, v := range at.Videos {
-				f := fileOf[v.Path]
-				if f == nil || f.extra != "" || f.isSubtitle() {
-					continue
+			e := analyse.Entry{Path: p, Size: f.size}
+			entries = append(entries, e)
+			if look != nil {
+				if in, ok := look(f); ok {
+					e.Inside = &in
 				}
-				if counts[f.title] == nil {
-					counts[f.title] = map[*analyse.Title]int{}
-				}
-				counts[f.title][at]++
+				entries3 = append(entries3, e)
 			}
 		}
 		var titles []*title
-		home := map[*title]*analyse.Title{}
 		for _, t := range matchable(c) {
-			if lib != "" && titleLib(t, s) != lib || !titleInFocus(t, s) {
-				continue
-			}
-			titles = append(titles, t)
-			best := 0
-			for at, n := range counts[t] {
-				if n > best || n == best && at.Name < home[t].Name {
-					home[t], best = at, n
-				}
+			if (lib == "" || titleLib(t, s) == lib) && titleInFocus(t, s) {
+				titles = append(titles, t)
 			}
 		}
-
-		// The matches, on the workers.
-		results, results3 := make([]match.Result, len(titles)), make([]match.Result, len(titles))
-		queries, queries3 := make([]match.Query, len(titles)), make([]match.Query, len(titles))
-		err := m.each(len(titles), func(i int) error {
-			at := home[titles[i]]
-			if at == nil {
-				results[i] = match.Result{Confidence: match.None}
-				results3[i] = results[i]
-				return nil
-			}
-			queries[i] = match.QueryOf(at)
-			var err error
-			if results[i], err = m.match(ctx, queries[i]); err != nil || look == nil {
-				return err
-			}
-			queries3[i] = queries[i]
-			match.AddInside(&queries3[i], at, func(p string) (inside.File, bool) {
-				if f := fileOf[p]; f != nil {
-					return look(f)
-				}
-				return inside.File{}, false
-			})
-			results3[i], err = m.match(ctx, queries3[i])
-			return err
-		})
+		queries, results, err := m.matchAll(ctx, analyse.Analyse(entries), fileOf, titles, r)
 		if err != nil {
 			return nil, nil, err
 		}
 		for i, t := range titles {
 			r.score(t, queries[i], results[i], m.truth[t], s)
-			if r3 != nil {
-				r3.score(t, queries3[i], results3[i], m.truth[t], s)
-			}
+		}
+		if look == nil {
+			continue
+		}
+		queries, results, err = m.matchAll(ctx, analyse.Analyse(entries3), fileOf, titles, r3)
+		if err != nil {
+			return nil, nil, err
+		}
+		for i, t := range titles {
+			r3.score(t, queries[i], results[i], m.truth[t], s)
 		}
 	}
 	return r, r3, nil
+}
+
+// matchAll matches an analysed library (its readings chosen, see
+// chosen); then each key title's analysed title, the one holding most of
+// its videos.
+func (m *matcher) matchAll(ctx context.Context, res analyse.Result, fileOf map[string]*file, titles []*title, r *matchRun) ([]match.Query, []match.Result, error) {
+	analysed, err := m.chosen(ctx, res, r)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	// Each key title's analysed title: where most of its videos are.
+	counts := map[*title]map[*analyse.Title]int{}
+	for _, at := range analysed {
+		for _, v := range at.Videos {
+			f := fileOf[v.Path]
+			if f == nil || f.extra != "" || f.isSubtitle() {
+				continue
+			}
+			if counts[f.title] == nil {
+				counts[f.title] = map[*analyse.Title]int{}
+			}
+			counts[f.title][at]++
+		}
+	}
+	home := map[*title]*analyse.Title{}
+	for _, t := range titles {
+		best := 0
+		for at, n := range counts[t] {
+			if n > best || n == best && at.Name < home[t].Name {
+				home[t], best = at, n
+			}
+		}
+	}
+
+	// The matches, on the workers.
+	results := make([]match.Result, len(titles))
+	queries := make([]match.Query, len(titles))
+	err = m.each(len(titles), func(i int) error {
+		at := home[titles[i]]
+		if at == nil {
+			results[i] = match.Result{Confidence: match.None}
+			return nil
+		}
+		queries[i] = match.QueryOf(at)
+		var err error
+		results[i], err = m.match(ctx, queries[i])
+		return err
+	})
+	return queries, results, err
+}
+
+// chosen are an analysed library's titles, the files read two ways in
+// the reading that fits best (match.Pick): each reading matched, through
+// the cache. r counts the sets and the readings won (nil: not counted).
+func (m *matcher) chosen(ctx context.Context, res analyse.Result, r *matchRun) ([]*analyse.Title, error) {
+	if len(res.Ambiguous) == 0 {
+		return res.Titles, nil
+	}
+	left := map[*analyse.Title]bool{}
+	var won []*analyse.Title
+	for _, rs := range res.Ambiguous {
+		all := make([][]match.Result, len(rs))
+		for i, reading := range rs {
+			for _, at := range reading {
+				res, err := m.match(ctx, match.QueryOf(at))
+				if err != nil {
+					return nil, err
+				}
+				all[i] = append(all[i], res)
+			}
+		}
+		w := match.Pick(rs, all)
+		if r != nil {
+			r.readSets++
+			if w != 0 {
+				r.readWon++
+			}
+		}
+		for _, at := range rs[0] {
+			left[at] = true
+		}
+		won = append(won, rs[w]...)
+	}
+	out := slices.DeleteFunc(slices.Clone(res.Titles), func(at *analyse.Title) bool { return left[at] })
+	return append(out, won...), nil
 }
 
 func newMatchRun(name string) *matchRun {
@@ -478,6 +532,11 @@ func reportMatch(runs []*matchRun, top int) {
 		fmt.Printf("%-38s %6.2f%% %6.2f%% %6d %6d %6d %5.1f%% %6.1f%% %5d\n", name,
 			pct(r.filmsOK, r.films), pct(r.seriesOK, r.series), r.sure, r.sureWrong,
 			r.check, pct(r.checkRight, r.check), pct(r.checkListed, r.check-r.checkRight), r.none)
+	}
+	for _, r := range runs {
+		if r.readSets > 0 {
+			fmt.Printf("%-38s files read two ways: %d sets, the other reading won %d\n", r.name, r.readSets, r.readWon)
+		}
 	}
 	fmt.Println("\n(films, series: TMDB IDs right; sure: how many were said sure, wrong: how many of those were wrong (a count);")
 	fmt.Println(" check: how many were given to check, right: how many of those were right, listed: of the wrong ones,")

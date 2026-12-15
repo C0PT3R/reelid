@@ -1,10 +1,17 @@
-// Package analyse says what the files of a media library are, from their
-// paths alone: films or episodes, the title each belongs to (its name and
-// year as written, the ID tags in its names), seasons and episodes,
-// versions of one title, extras, and subtitles beside their video.
+// Package analyse says what the files of a media library are: films or
+// episodes, the title each belongs to (its name and year as written, the
+// ID tags in its names), seasons and episodes, versions of one title,
+// extras, and subtitles, .nfo files and artwork beside their video.
 //
-// It reads nothing but the paths: no file is opened and no database
-// asked. Analyse is a pure function: the same paths give the same result.
+// It reads the paths, and what the caller read of the files: what a
+// video says of itself (Entry.Inside, see package probe) and an .nfo's
+// content (Entry.Data). A file's own claim to be a film or an episode
+// counts first, then its .nfo's, then the layout. A name the layout reads
+// two ways ("Hunting Season 2 (2008)/": a film, or season 2 of "Hunting") keeps
+// both readings, for matching to choose (Result.Ambiguous).
+//
+// No file is opened and no database asked. Analyse is a pure function:
+// the same entries give the same result.
 package analyse
 
 import (
@@ -14,16 +21,22 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/C0PT3R/reelid/inside"
+	"github.com/C0PT3R/reelid/sidecar"
 )
 
 // Entry is one file of a library: its path, relative to the library's
 // folder and with "/" between names, and its size in bytes. Data is an
 // .nfo file's content, for what it says (see NFO); nil for other files,
 // and for an .nfo whose content isn't given (it is paired all the same).
+// Inside is what a video says of itself, when it was probed; nil when
+// it wasn't.
 type Entry struct {
-	Path string
-	Size int64
-	Data []byte
+	Path   string
+	Size   int64
+	Data   []byte
+	Inside *inside.File
 }
 
 // LibraryKind is what a library holds, from how its files are laid out.
@@ -48,8 +61,14 @@ const (
 
 // Result is what Analyse found in a library.
 type Result struct {
+	// Library is what the titles say the library holds, as first read.
 	Library LibraryKind `json:"library"`
-	Titles  []*Title    `json:"titles"`
+	// Titles are every title, as first read.
+	Titles []*Title `json:"titles"`
+	// Ambiguous are the files read more than one way, each with its
+	// readings: the first is the one in Titles. Matching chooses (see
+	// package match).
+	Ambiguous []Readings `json:"ambiguous,omitempty"`
 	// Unattached are subtitles, extras and .nfo files no video or title
 	// could be found for.
 	Unattached []string `json:"unattached,omitempty"`
@@ -57,6 +76,13 @@ type Result struct {
 	// files, nor artwork paired with a title.
 	Ignored []string `json:"ignored,omitempty"`
 }
+
+// Readings are the ways to read some files when their names allow more
+// than one ("Hunting Season 2 (2008)/…" is the film "Hunting Season 2", or
+// season 2 of "Hunting"): each reading is a set of titles over the same
+// videos, one title mostly, several where a reading groups the files
+// otherwise (two films, or one series of their two seasons).
+type Readings [][]*Title
 
 // Title is a film or a series, and its files.
 type Title struct {
@@ -107,6 +133,9 @@ type Video struct {
 	Subtitles []Subtitle `json:"subtitles,omitempty"`
 	// NFO is the .nfo named as the video ("<video>.nfo"); nil for none.
 	NFO *NFO `json:"nfo,omitempty"`
+	// Inside is what the video says of itself (Entry.Inside); nil when
+	// it wasn't probed.
+	Inside *inside.File `json:"inside,omitempty"`
 }
 
 // Versions groups a title's videos that are the same film, or the same
@@ -157,13 +186,24 @@ type video struct {
 	v        *Video
 	dir      string   // the folder it is in
 	fullBase string   // its file name without the extension
+	base     string   // its file name without the extension, an extra's or a part's mark
 	ctx      []string // the folders that tell its title: above an extras folder
 	file     named    // what its file name says of the title
 	own      named    // what its file name alone says, before a pack's name
 	episode  bool     // whether it is an episode
 	inSeason bool     // whether it is in a season folder
+	marked   bool     // whether its file name writes an episode's numbers ("S01E02", "Episode 2")
+	// packDir is the season pack's folder it is in, when that folder is
+	// a season's only by a marker after a name ("Show.S01.1080p",
+	// "Hunting Season 2 (2008)"), not "Season 1" or "S01"; "" otherwise.
+	// packDirs are it and the season folders below it read so too (a
+	// release's folder in it, "Hunting.Season.2.2008.1080p-GRP").
+	packDir  string
+	packDirs []string
 	// titleAt is the index in ctx of the title's folder; -1 for none.
+	// folder is what that folder's name says.
 	titleAt int
+	folder  named
 	// releaseAt are the folders between the title's and the file, whose
 	// names are read for IDs too (a release's folder).
 	releaseAt []int
@@ -196,25 +236,57 @@ func VideoExtensions() []string {
 // Analyse says what the files of one library are. Paths are relative to
 // the library's folder; folders themselves need not be listed.
 func Analyse(entries []Entry) Result {
-	var res Result
-	var videos []*video
-	var subtitles, nfos, art []Entry
+	return classify(entries).analyse()
+}
+
+// input is a library's files by what they are.
+type input struct {
+	videos, subtitles, art []Entry
+	nfos                   []NFO
+	ignored                []string
+}
+
+// classify sorts the entries: videos, subtitles, .nfo files (read),
+// artwork, and the rest.
+func classify(entries []Entry) *input {
+	in := &input{}
 	for _, e := range entries {
 		p := strings.TrimPrefix(path.Clean("/"+e.Path), "/")
 		ext := strings.ToLower(strings.TrimPrefix(path.Ext(p), "."))
 		switch {
 		case videoExtensions[ext]:
-			videos = append(videos, newVideo(p, e.Size))
+			in.videos = append(in.videos, Entry{Path: p, Size: e.Size, Inside: e.Inside})
 		case subtitleExtensions[ext]:
-			subtitles = append(subtitles, Entry{Path: p, Size: e.Size})
+			in.subtitles = append(in.subtitles, Entry{Path: p, Size: e.Size})
 		case ext == "nfo":
-			nfos = append(nfos, Entry{Path: p, Size: e.Size, Data: e.Data})
+			in.nfos = append(in.nfos, NFO{Path: p, NFO: sidecar.ParseNFO(e.Data)})
 		case isArtwork(p):
-			art = append(art, Entry{Path: p, Size: e.Size})
+			in.art = append(in.art, Entry{Path: p, Size: e.Size})
 		default:
-			res.Ignored = append(res.Ignored, p)
+			in.ignored = append(in.ignored, p)
 		}
 	}
+	return in
+}
+
+// pass is one reading of a library: what it found, and its videos.
+type pass struct {
+	res    Result
+	videos []*video
+}
+
+// run reads the library once; plain are the folders read as titles'
+// though their names read as season packs' (see readings.go).
+func (in *input) run(plain map[string]bool) *pass {
+	var res Result
+	res.Ignored = slices.Clone(in.ignored)
+	videos := make([]*video, 0, len(in.videos))
+	for _, e := range in.videos {
+		x := newVideo(e.Path, e.Size, plain)
+		x.v.Inside = e.Inside
+		videos = append(videos, x)
+	}
+	nfos := pairVideoNFOs(in.nfos, videos)
 
 	findTitleFolders(videos)
 	byKey := map[string]*Title{}
@@ -236,6 +308,7 @@ func Analyse(entries []Entry) Result {
 		t.add(x)
 		members[t] = append(members[t], x)
 	}
+	weighClaims(byKey, &keys, members)
 	for t, xs := range members {
 		t.nameByFiles(xs)
 	}
@@ -248,23 +321,30 @@ func Analyse(entries []Entry) Result {
 		t.Extras = append(t.Extras, x.v)
 	}
 	for _, k := range keys {
-		res.Titles = append(res.Titles, byKey[k])
+		if t := byKey[k]; len(t.Videos) > 0 || len(t.Extras) > 0 {
+			res.Titles = append(res.Titles, t)
+		}
 	}
+	res.Unattached = append(res.Unattached, attachSubtitles(in.subtitles, videos)...)
+	unattached, ignored := attachSidecars(nfos, in.art, videos, res.Titles)
+	res.Unattached = append(res.Unattached, unattached...)
+	res.Ignored = append(res.Ignored, ignored...)
+	weighTitleNFOs(res.Titles, videos)
 	for _, t := range res.Titles {
 		t.settle()
 	}
-	res.Unattached = append(res.Unattached, attachSubtitles(subtitles, videos)...)
-	unattached, ignored := attachSidecars(nfos, art, videos, res.Titles)
-	res.Unattached = append(res.Unattached, unattached...)
-	res.Ignored = append(res.Ignored, ignored...)
 	res.Library = libraryKind(res.Titles)
-
-	slices.SortFunc(res.Titles, func(a, b *Title) int {
-		return cmp.Or(strings.Compare(a.Folder, b.Folder), strings.Compare(a.Name, b.Name), cmp.Compare(a.Year, b.Year), strings.Compare(firstPath(a), firstPath(b)))
-	})
+	sortTitles(res.Titles)
 	slices.Sort(res.Unattached)
 	slices.Sort(res.Ignored)
-	return res
+	return &pass{res: res, videos: videos}
+}
+
+// sortTitles puts titles in order: by folder, name, year, first file.
+func sortTitles(titles []*Title) {
+	slices.SortFunc(titles, func(a, b *Title) int {
+		return cmp.Or(strings.Compare(a.Folder, b.Folder), strings.Compare(a.Name, b.Name), cmp.Compare(a.Year, b.Year), strings.Compare(firstPath(a), firstPath(b)))
+	})
 }
 
 func firstPath(t *Title) string {
@@ -278,8 +358,10 @@ func firstPath(t *Title) string {
 }
 
 // newVideo reads what a video's own path says: whether it is an extra,
-// a part, an episode, and what its file name says of the title.
-func newVideo(p string, size int64) *video {
+// a part, an episode, and what its file name says of the title. plain
+// are the folders read as titles' though their names read as season
+// packs'.
+func newVideo(p string, size int64, plain map[string]bool) *video {
 	dir, name := path.Split(p)
 	dir = strings.TrimSuffix(dir, "/")
 	var dirs []string
@@ -288,6 +370,20 @@ func newVideo(p string, size int64) *video {
 	}
 	base := strings.TrimSuffix(name, path.Ext(name))
 	x := &video{v: &Video{Path: p, Size: size, Season: -1}, dir: dir, fullBase: base, ctx: dirs, titleAt: -1}
+	isPlain := func(k int) bool { return plain[strings.Join(dirs[:k+1], "/")] }
+	// isSeason is the season folder k stands for; nameAt what its name
+	// says: a plain folder's whole, a season pack's marker included.
+	isSeason := func(k int) (int, bool) {
+		if isPlain(k) {
+			return 0, false
+		}
+		return seasonFolder(dirs[k])
+	}
+	nameAt := func(k int) named { return parseNameAs(dirs[k], !isPlain(k)) }
+	underPlain := false
+	for k := range dirs {
+		underPlain = underPlain || isPlain(k)
+	}
 
 	// An extras folder, but not one right in the library's folder: there,
 	// "Shorts" is a collection of films.
@@ -308,13 +404,15 @@ func newVideo(p string, size int64) *video {
 	if x.v.Extra == "" {
 		x.v.Part, base = partOf(base)
 	}
+	x.base = base
+	_, x.marked = findEpisode(base, false)
 
 	// Season folders, below the title's: the deepest one says the season.
 	// Folders below it are a release's ("Show.S01E02.1080p-GROUP"); their
 	// names are read for IDs.
 	j := len(x.ctx) - 1
 	for k := j; k >= 0; k-- {
-		if _, ok := seasonFolder(x.ctx[k]); ok {
+		if _, ok := isSeason(k); ok {
 			for i := k + 1; i <= j; i++ {
 				x.releaseAt = append(x.releaseAt, i)
 			}
@@ -334,8 +432,9 @@ func newVideo(p string, size int64) *video {
 		}
 	}
 	inSeason := false
+	var packs []string
 	for j >= 0 {
-		n, ok := seasonFolder(x.ctx[j])
+		n, ok := isSeason(j)
 		if !ok {
 			break
 		}
@@ -343,15 +442,22 @@ func newVideo(p string, size int64) *video {
 			x.v.Season = n
 		}
 		inSeason = true
+		if packOnly(x.ctx[j]) {
+			packs = append(packs, strings.Join(x.ctx[:j+1], "/"))
+		}
 		j--
 	}
 	x.inSeason = inSeason
+	if inSeason && packOnly(x.ctx[j+1]) {
+		x.packDir = strings.Join(x.ctx[:j+2], "/")
+		x.packDirs = packs
+	}
 	// A named season pack ("Show.S01.1080p-GRP") that the folder above
 	// doesn't name (a downloads folder) has no title folder: its files
 	// are the title's by the pack's name.
 	pack := ""
 	if inSeason {
-		if name := packName(x.ctx[j+1]); name != "" && (j < 0 || !sameTitle(parseName(name), parseName(x.ctx[j]))) {
+		if name := packName(x.ctx[j+1]); name != "" && (j < 0 || !sameTitle(parseName(name), nameAt(j))) {
 			pack = x.ctx[j+1]
 		}
 	}
@@ -382,8 +488,10 @@ func newVideo(p string, size int64) *video {
 		// but IDs may be anywhere.
 		x.file.ids = x.file.ids.or(parseName(base).ids)
 	} else {
+		// A season pack's marker ends the name only in a season's folder:
+		// a film's file elsewhere is read whole ("Hunting Season 2 (2008)").
 		x.episode = inSeason && x.v.Extra == ""
-		x.file = parseName(base)
+		x.file = parseNameAs(base, inSeason && !underPlain)
 		if x.v.Extra == "" {
 			x.v.Version = x.file.rest
 		}
@@ -394,17 +502,20 @@ func newVideo(p string, size int64) *video {
 	// 1080p.BluRay-GROUP/…").
 	t := j
 	for t >= 1 {
-		if _, isSeason := seasonFolder(x.ctx[t-1]); isSeason {
+		if _, season := isSeason(t - 1); season {
 			break
 		}
 		here := x.ctx[t]
-		if releaseStart(here) == len(here) || !sameTitle(parseName(here), parseName(x.ctx[t-1])) {
+		if releaseStart(here) == len(here) || !sameTitle(nameAt(t), nameAt(t-1)) {
 			break
 		}
 		x.releaseAt = append(x.releaseAt, t)
 		t--
 	}
 	x.titleAt = t
+	if t >= 0 {
+		x.folder = nameAt(t)
+	}
 	x.own = x.file
 	if pack != "" {
 		x.titleAt, x.releaseAt = -1, nil
@@ -516,7 +627,7 @@ func (t *Title) add(x *video) {
 	n := x.file
 	if x.titleAt >= 0 {
 		t.Folder = strings.Join(x.ctx[:x.titleAt+1], "/")
-		folder := parseName(x.ctx[x.titleAt])
+		folder := x.folder
 		if folder.name != "" {
 			n.name = folder.name
 		}
@@ -599,7 +710,7 @@ func extraTitle(x *video, byKey map[string]*Title, keys *[]string) *Title {
 	}
 	// Extras alone in a title's folder: the title is still there.
 	key := "d:" + strings.Join(x.ctx[:x.titleAt+1], "/")
-	folder := parseName(x.ctx[x.titleAt])
+	folder := x.folder
 	t := &Title{Kind: Film, Name: folder.name, Year: folder.year, IDs: folder.ids, Folder: key[2:]}
 	if x.v.Season >= 0 {
 		t.Kind = Show

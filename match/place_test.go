@@ -33,17 +33,17 @@ func placeAll(t *testing.T, f *fake, id int, paths []string, minutes map[string]
 	t.Helper()
 	var entries []analyse.Entry
 	for _, p := range paths {
-		entries = append(entries, analyse.Entry{Path: p, Size: 1})
+		e := analyse.Entry{Path: p, Size: 1}
+		if m, ok := minutes[p]; ok {
+			e.Inside = &inside.File{Duration: m * 60}
+		}
+		entries = append(entries, e)
 	}
 	res := analyse.Analyse(entries)
 	if len(res.Titles) != 1 {
 		t.Fatalf("%d titles analysed, want 1", len(res.Titles))
 	}
-	look := func(p string) (inside.File, bool) {
-		m, ok := minutes[p]
-		return inside.File{Duration: m * 60}, ok
-	}
-	places, err := Places(context.Background(), f, res.Titles[0], id, look)
+	places, err := Places(context.Background(), f, res.Titles[0], id)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestPlaceIDs(t *testing.T) {
 		entries = append(entries, analyse.Entry{Path: p, Size: 1})
 	}
 	res := analyse.Analyse(entries)
-	places, err := Places(context.Background(), f, res.Titles[0], 10, nil)
+	places, err := Places(context.Background(), f, res.Titles[0], 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +285,7 @@ func TestPlaceHalves(t *testing.T) {
 		entries = append(entries, analyse.Entry{Path: path, Size: 1})
 	}
 	res := analyse.Analyse(entries)
-	places, err := Places(context.Background(), f, res.Titles[0], 30, nil)
+	places, err := Places(context.Background(), f, res.Titles[0], 30)
 	if err != nil {
 		t.Fatal(err)
 	}

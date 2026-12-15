@@ -10,7 +10,6 @@ import (
 	"sync"
 
 	"github.com/C0PT3R/reelid/analyse"
-	"github.com/C0PT3R/reelid/inside"
 	"github.com/C0PT3R/reelid/match"
 	"github.com/C0PT3R/reelid/tmdb"
 )
@@ -237,10 +236,10 @@ type placeJob struct {
 // and scores them against the truth in TMDB's order: as read from the
 // paths, and as placed.
 func scorePlaces(ctx context.Context, src tmdb.Source, m *matcher, jobs []placeJob, truthOf func(string) *realTruth, inOrder map[*realTruth]*tmdbTruth,
-	look func(string) (inside.File, bool), isPack func(string) bool, top int, dbg func(string)) error {
+	isPack func(string) bool, top int, dbg func(string)) error {
 	places := make([]map[string]match.Place, len(jobs))
 	if err := m.each(len(jobs), func(i int) error {
-		p, err := match.Places(ctx, src, jobs[i].t, jobs[i].id, look)
+		p, err := match.Places(ctx, src, jobs[i].t, jobs[i].id)
 		places[i] = p
 		return err
 	}); err != nil {

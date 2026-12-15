@@ -368,14 +368,38 @@ func runReal(listing, probeFile string, client *tmdb.Client, workers, top int, d
 	printCounts("stage 1 failures (field, traits of the download's path):", fails, top)
 
 	// Stages 2 and 3: each analysed title matched, against its videos'
-	// commonest truth.
+	// commonest truth; for stage 3, the downloads analysed again with what
+	// their files say, each title matched as the one holding most of its
+	// videos there.
+	m := &matcher{src: client, workers: workers, matches: map[string]match.Result{}}
+	var entries3 []analyse.Entry
+	for _, e := range entries {
+		if f, ok := look(e.Path); ok {
+			e.Inside = &f
+		}
+		entries3 = append(entries3, e)
+	}
+	titles2, err := m.chosen(context.Background(), res, nil)
+	if err != nil {
+		return err
+	}
+	titles3, err := m.chosen(context.Background(), analyse.Analyse(entries3), nil)
+	if err != nil {
+		return err
+	}
+	in3 := map[string]*analyse.Title{}
+	for _, t := range titles3 {
+		for _, v := range t.Videos {
+			in3[v.Path] = t
+		}
+	}
 	type job struct {
-		t     *analyse.Title
+		t, t3 *analyse.Title
 		truth *realTruth
 		n     int // its videos with that truth
 	}
 	var jobs []job
-	for _, t := range res.Titles {
+	for _, t := range titles2 {
 		count := map[*realTruth]int{}
 		byID := map[string]*realTruth{}
 		for _, v := range t.Videos {
@@ -395,12 +419,22 @@ func runReal(listing, probeFile string, client *tmdb.Client, workers, top int, d
 				best = tr
 			}
 		}
-		if best != nil {
-			jobs = append(jobs, job{t, best, count[best]})
+		if best == nil {
+			continue
 		}
+		n3 := map[*analyse.Title]int{}
+		var t3 *analyse.Title
+		for _, v := range t.Videos {
+			if o := in3[v.Path]; o != nil {
+				n3[o]++
+				if t3 == nil || n3[o] > n3[t3] {
+					t3 = o
+				}
+			}
+		}
+		jobs = append(jobs, job{t, t3, best, count[best]})
 	}
 	// The truth's details, for the patterns.
-	m := &matcher{src: client, workers: workers, matches: map[string]match.Result{}}
 	var mu sync.Mutex
 	if err := m.each(len(jobs), func(i int) error {
 		tr := jobs[i].truth
@@ -427,11 +461,13 @@ func runReal(listing, probeFile string, client *tmdb.Client, workers, top int, d
 		if err != nil {
 			return err
 		}
-		q3 := q
-		match.AddInside(&q3, jobs[i].t, look)
-		res3, err := m.match(context.Background(), q3)
-		if err != nil {
-			return err
+		var q3 match.Query
+		res3 := match.Result{Confidence: match.None}
+		if t3 := jobs[i].t3; t3 != nil {
+			q3 = match.QueryOf(t3)
+			if res3, err = m.match(context.Background(), q3); err != nil {
+				return err
+			}
 		}
 		results[i], queries[i] = [2]match.Result{res2, res3}, [2]match.Query{q, q3}
 		return nil
@@ -569,11 +605,11 @@ func runReal(listing, probeFile string, client *tmdb.Client, workers, top int, d
 	}
 	var places []placeJob
 	for i, j := range jobs {
-		if best := results[i][1].Best; best != nil && best.Kind == tmdb.TV && j.t.Kind == analyse.Show {
-			places = append(places, placeJob{j.t, best.ID})
+		if best := results[i][1].Best; best != nil && best.Kind == tmdb.TV && j.t3 != nil && j.t3.Kind == analyse.Show {
+			places = append(places, placeJob{j.t3, best.ID})
 		}
 	}
-	return scorePlaces(context.Background(), client, m, places, truthOf, inOrder, look, isPack, top, dbg)
+	return scorePlaces(context.Background(), client, m, places, truthOf, inOrder, isPack, top, dbg)
 }
 
 // foreignName says whether a query's name is one of the title's
