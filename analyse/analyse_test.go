@@ -292,8 +292,8 @@ func TestFilms(t *testing.T) {
 	if l := byName["Long Tale"]; l == nil || len(l.Versions()) != 2 {
 		t.Errorf("Long Tale parts: %+v", l)
 	}
-	if len(res.Ignored) != 1 {
-		t.Errorf("ignored: %v", res.Ignored)
+	if q := byName["Quiet Harbor"]; len(res.Ignored) != 0 || q == nil || len(q.Artwork) != 1 || q.Artwork[0].Path != "Quiet Harbor (1995) [tmdbid-4821]/poster.jpg" {
+		t.Errorf("poster: ignored %v, title %+v", res.Ignored, q)
 	}
 }
 

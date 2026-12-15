@@ -17,10 +17,13 @@ import (
 )
 
 // Entry is one file of a library: its path, relative to the library's
-// folder and with "/" between names, and its size in bytes.
+// folder and with "/" between names, and its size in bytes. Data is an
+// .nfo file's content, for what it says (see NFO); nil for other files,
+// and for an .nfo whose content isn't given (it is paired all the same).
 type Entry struct {
 	Path string
 	Size int64
+	Data []byte
 }
 
 // LibraryKind is what a library holds, from how its files are laid out.
@@ -47,10 +50,11 @@ const (
 type Result struct {
 	Library LibraryKind `json:"library"`
 	Titles  []*Title    `json:"titles"`
-	// Unattached are subtitles and extras no video or title could be
-	// found for.
+	// Unattached are subtitles, extras and .nfo files no video or title
+	// could be found for.
 	Unattached []string `json:"unattached,omitempty"`
-	// Ignored are the files neither videos nor subtitles (images, .nfo…).
+	// Ignored are the other files: neither videos, subtitles nor .nfo
+	// files, nor artwork paired with a title.
 	Ignored []string `json:"ignored,omitempty"`
 }
 
@@ -68,6 +72,11 @@ type Title struct {
 	// parts), or a series' episodes.
 	Videos []*Video `json:"videos"`
 	Extras []*Video `json:"extras,omitempty"`
+	// NFOs are the .nfo files of the title rather than of one video:
+	// movie.nfo, tvshow.nfo, season.nfo, a release's notes.
+	NFOs []NFO `json:"nfos,omitempty"`
+	// Artwork is the title's artwork: posters, fanart, seasons' art.
+	Artwork []Artwork `json:"artwork,omitempty"`
 }
 
 // Video is one video file.
@@ -96,6 +105,8 @@ type Video struct {
 	// Extra is the kind of extra this video is; "" for the title's own.
 	Extra     ExtraKind  `json:"extra,omitempty"`
 	Subtitles []Subtitle `json:"subtitles,omitempty"`
+	// NFO is the .nfo named as the video ("<video>.nfo"); nil for none.
+	NFO *NFO `json:"nfo,omitempty"`
 }
 
 // Versions groups a title's videos that are the same film, or the same
@@ -187,7 +198,7 @@ func VideoExtensions() []string {
 func Analyse(entries []Entry) Result {
 	var res Result
 	var videos []*video
-	var subtitles []Entry
+	var subtitles, nfos, art []Entry
 	for _, e := range entries {
 		p := strings.TrimPrefix(path.Clean("/"+e.Path), "/")
 		ext := strings.ToLower(strings.TrimPrefix(path.Ext(p), "."))
@@ -196,6 +207,10 @@ func Analyse(entries []Entry) Result {
 			videos = append(videos, newVideo(p, e.Size))
 		case subtitleExtensions[ext]:
 			subtitles = append(subtitles, Entry{Path: p, Size: e.Size})
+		case ext == "nfo":
+			nfos = append(nfos, Entry{Path: p, Size: e.Size, Data: e.Data})
+		case isArtwork(p):
+			art = append(art, Entry{Path: p, Size: e.Size})
 		default:
 			res.Ignored = append(res.Ignored, p)
 		}
@@ -239,6 +254,9 @@ func Analyse(entries []Entry) Result {
 		t.settle()
 	}
 	res.Unattached = append(res.Unattached, attachSubtitles(subtitles, videos)...)
+	unattached, ignored := attachSidecars(nfos, art, videos, res.Titles)
+	res.Unattached = append(res.Unattached, unattached...)
+	res.Ignored = append(res.Ignored, ignored...)
 	res.Library = libraryKind(res.Titles)
 
 	slices.SortFunc(res.Titles, func(a, b *Title) int {
