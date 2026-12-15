@@ -43,19 +43,54 @@ type Query struct {
 	// files or from their .nfo files (see QueryOf); every one is
 	// optional.
 	//
-	// TMDB and IMDB are the title's IDs (TMDBKind "" when the kind isn't
-	// said).
-	TMDB     int
-	TMDBKind tmdb.Kind
-	IMDB     string
+	// IDs are the title's IDs as each source gives them, the strongest
+	// first: the files' tags, their .nfo files, the paths. When they
+	// name different titles, the match is to check (ReasonIDConflict).
+	IDs []ID
+	// Claimed is the kind the files claim of themselves, when they agree
+	// ("" otherwise; see analyse.ClaimOf). A match of the other kind is
+	// to check (ReasonKindConflict).
+	Claimed analyse.TitleKind
 	// Tagged are other names of the title, from the files' tags.
 	Tagged []Named
-	// Runtime is a film's length in seconds; Lengths a series' episodes'.
+	// Runtime is a film's length in seconds, or a series' usual video
+	// length when none of its videos is numbered (a season read from a
+	// folder's name alone); Lengths a series' numbered episodes'.
 	Runtime float64
 	Lengths map[Episode]float64
+	// Hint is the caller's guess (a previous match, say), weakest of
+	// all: it only breaks near ties, never makes a match sure, and is
+	// looked up in its own kind only. nil for none.
+	Hint *Hint
 	// EpisodeNames are, for a series, the names its file names give their
 	// episodes, by the season and number the paths write.
 	EpisodeNames map[Episode]string
+}
+
+// Source says where an ID was read.
+type Source string
+
+// The sources, strongest first.
+const (
+	FromFile Source = "file" // the files' own tags
+	FromNFO  Source = "nfo"  // their .nfo files
+	FromPath Source = "path" // their folder and file names
+)
+
+// ID is a title's ID as one source gives it.
+type ID struct {
+	Source Source `json:"source"`
+	TMDB   int    `json:"tmdb,omitempty"`
+	// TMDBKind is "" when the source doesn't say: the ID is then looked
+	// up in both kinds, and each title found weighed.
+	TMDBKind tmdb.Kind `json:"tmdbKind,omitempty"`
+	IMDB     string    `json:"imdb,omitempty"`
+}
+
+// Hint is a TMDB title a caller guesses.
+type Hint struct {
+	Kind tmdb.Kind `json:"kind"`
+	ID   int       `json:"id"`
 }
 
 // Confidence says how sure a match is.
@@ -84,6 +119,9 @@ const (
 	ReasonLengthsOff    Reason = "lengths-off"    // the episodes' lengths are far from TMDB's
 	ReasonSeasonsMisfit Reason = "seasons-misfit" // a season on disk that TMDB doesn't have
 	ReasonEpisodesOver  Reason = "episodes-over"  // an episode number beyond TMDB's count
+	ReasonIDConflict    Reason = "id-conflict"    // the IDs name different titles
+	ReasonKindConflict  Reason = "kind-conflict"  // the files or an ID say one kind, the match is the other
+	ReasonNameConflict  Reason = "name-conflict"  // the title an ID names is named otherwise than the files
 )
 
 // Candidate is a TMDB title weighed for a query.
@@ -100,6 +138,10 @@ type Candidate struct {
 	popularity float64
 	nameSim    float64
 	slip       bool
+	// byID: an ID names it; hint: the part of its score the caller's
+	// hint gave.
+	byID bool
+	hint int
 }
 
 // qualifier is a country or a region after a series' name, as Sonarr
@@ -160,11 +202,14 @@ const (
 // Match finds which TMDB title q is.
 func Match(ctx context.Context, src tmdb.Source, q Query) (Result, error) {
 	names := namesOf(q)
-	id, err := embedded(ctx, src, q)
-	if err != nil {
+	w := weighing{q: q, names: names}
+	if err := w.lookIDs(ctx, src); err != nil {
 		return Result{}, err
 	}
-	if len(names) == 0 && id == nil {
+	if err := w.lookHint(ctx, src); err != nil {
+		return Result{}, err
+	}
+	if len(names) == 0 && len(w.ids) == 0 {
 		return Result{Confidence: None}, nil
 	}
 	kinds := []tmdb.Kind{tmdb.Movie, tmdb.TV}
@@ -174,7 +219,6 @@ func Match(ctx context.Context, src tmdb.Source, q Query) (Result, error) {
 	case analyse.Show:
 		kinds = kinds[1:]
 	}
-	w := weighing{q: q, names: names, id: id}
 	cands, err := w.search(ctx, src, kinds, 0)
 	if err != nil {
 		return Result{}, err
@@ -182,20 +226,27 @@ func Match(ctx context.Context, src tmdb.Source, q Query) (Result, error) {
 	// The paths' kind may be wrong (a film in a series' layout): when no
 	// candidate has the name, the other kind is searched too, a little
 	// behind. (Only the name: a series whose seasons don't fit TMDB's,
-	// numbered from its first episode, is still a series.)
-	if len(kinds) == 1 && !slices.ContainsFunc(cands, func(c Candidate) bool { return c.nameSim >= 0.9 }) {
+	// numbered from its first episode, is still a series.) The titles
+	// the IDs name are candidates in whichever kind they are, the other
+	// kind as far behind.
+	if len(kinds) == 1 {
 		other := tmdb.TV
 		if kinds[0] == tmdb.TV {
 			other = tmdb.Movie
 		}
-		more, err := w.search(ctx, src, []tmdb.Kind{other}, otherKind)
+		var more []Candidate
+		if !slices.ContainsFunc(cands, func(c Candidate) bool { return c.nameSim >= 0.9 }) {
+			more, err = w.search(ctx, src, []tmdb.Kind{other}, otherKind)
+		} else {
+			more, err = w.weighAll(ctx, src, w.named(other), otherKind)
+		}
 		if err != nil {
 			return Result{}, err
 		}
 		cands = append(cands, more...)
 		sortCandidates(cands)
 	}
-	r := decide(cands)
+	r := w.decide(cands)
 	// Unsure, or sure of a name that only nearly fits, and the files name
 	// their episodes: the names TMDB gives each candidate's episodes tell
 	// them apart (a series named after another, a wrong ID tag).
@@ -206,7 +257,7 @@ func Match(ctx context.Context, src tmdb.Source, q Query) (Result, error) {
 		}
 		if changed {
 			sortCandidates(cands)
-			r = decide(cands)
+			r = w.decide(cands)
 		}
 	}
 	return r, nil
@@ -316,12 +367,48 @@ func namesOf(q Query) []queryName {
 	return out
 }
 
-// weighing is one query being matched: its names, and the title its IDs
-// name (nil for none).
+// weighing is one query being matched: its names, the titles its IDs
+// name (ids, idConflict when they disagree), and the caller's hint's.
 type weighing struct {
-	q     Query
-	names []queryName
-	id    *tmdb.Details
+	q          Query
+	names      []queryName
+	ids        []*tmdb.Details
+	idConflict bool
+	hint       *tmdb.Details
+}
+
+// named are the titles of kind that the IDs or the hint name, each once.
+func (w *weighing) named(kind tmdb.Kind) []*tmdb.Details {
+	var out []*tmdb.Details
+	for _, d := range append(slices.Clone(w.ids), w.hint) {
+		if d != nil && d.Kind == kind && !slices.ContainsFunc(out, func(o *tmdb.Details) bool { return o.ID == d.ID }) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// weighAll weighs titles whose details are known.
+func (w *weighing) weighAll(ctx context.Context, src tmdb.Source, ds []*tmdb.Details, penalty int) ([]Candidate, error) {
+	var out []Candidate
+	for _, d := range ds {
+		c, err := w.weighClosely(ctx, src, d, penalty)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, nil
+}
+
+// weighClosely weighs a title with its details, its episodes' lengths
+// among them.
+func (w *weighing) weighClosely(ctx context.Context, src tmdb.Source, d *tmdb.Details, penalty int) (Candidate, error) {
+	fit, why, err := lengthsFit(ctx, src, w.q.Lengths, d)
+	if err != nil {
+		return Candidate{}, err
+	}
+	return w.weigh(d, penalty, fit, why), nil
 }
 
 // search searches the kinds by each name, weighs the results, and gives
@@ -340,8 +427,10 @@ func (w *weighing) search(ctx context.Context, src tmdb.Source, kinds []tmdb.Kin
 			}
 		}
 	}
-	if w.id != nil && slices.Contains(kinds, w.id.Kind) {
-		add([]tmdb.Found{w.id.Found})
+	for _, kind := range kinds {
+		for _, d := range w.named(kind) {
+			add([]tmdb.Found{d.Found})
+		}
 	}
 	// byPaths are the results the paths' name found (the first name).
 	byPaths := map[tmdb.Kind]map[int]bool{}
@@ -432,11 +521,11 @@ func (w *weighing) search(ctx context.Context, src tmdb.Source, kinds []tmdb.Kin
 				return err
 			}
 			d.Popularity = cands[i].popularity // from the search, as for every candidate
-			fit, why, err := lengthsFit(ctx, src, w.q.Lengths, d)
+			c, err := w.weighClosely(ctx, src, d, penalty)
 			if err != nil {
 				return err
 			}
-			cands[i] = w.weigh(d, penalty, fit, why)
+			cands[i] = c
 		}
 		sortCandidates(cands)
 		return nil
@@ -448,7 +537,7 @@ func (w *weighing) search(ctx context.Context, src tmdb.Source, kinds []tmdb.Kin
 	// the year said and those named as the paths say first: a title named
 	// in another language (a translation the search found it by) or one
 	// of several of one name is known only by its details.
-	if decide(cands).Confidence != Sure {
+	if w.decide(cands).Confidence != Sure {
 		var more []int
 		for _, pass := range []func(Candidate) bool{
 			func(c Candidate) bool { return w.q.Year > 0 && c.Year == w.q.Year || c.nameSim >= 0.9 },
@@ -563,18 +652,25 @@ func (w *weighing) weigh(d *tmdb.Details, penalty, lengths int, lengthsWhy strin
 		part(why+" (tag)", n)
 	}
 
-	if w.id != nil && w.id.ID == d.ID && w.id.Kind == d.Kind {
+	if slices.ContainsFunc(w.ids, func(o *tmdb.Details) bool { return o.ID == d.ID && o.Kind == d.Kind }) {
 		part("id", idScore)
+		c.byID = true
+	}
+	if w.hint != nil && w.hint.ID == d.ID && w.hint.Kind == d.Kind {
+		part("hint", hintScore)
+		c.hint = hintScore
 	}
 	if d.Kind == tmdb.TV && len(d.Seasons) > 0 {
 		if n, why := seasonsFit(q.Episodes, d.Seasons); why != "" {
 			part(why, n)
 		}
 	}
-	if d.Kind == tmdb.Movie {
-		if n, why := runtimeFit(q.Runtime, d.Runtime); why != "" {
-			part(why, n)
-		}
+	// A video's length against a film's runtime; and against a series'
+	// usual episode length, only to count against it (a film's 90 minutes
+	// beside 25-minute episodes; a film may well be as long as an
+	// episode).
+	if n, why := runtimeFit(q.Runtime, d.Runtime); why != "" && (d.Kind == tmdb.Movie || n < 0) {
+		part(why, n)
 	}
 	if lengthsWhy != "" {
 		part(lengthsWhy, lengths)
@@ -626,18 +722,56 @@ func seasonsFit(disk map[int]int, seasons []tmdb.Season) (int, string) {
 	}
 }
 
-// decide takes the best candidate and says how sure it is.
-func decide(cands []Candidate) Result {
+// decide takes the best candidate and says how sure it is, the
+// sources' conflicts keeping it to check.
+func (w *weighing) decide(cands []Candidate) Result {
+	if len(cands) == 0 {
+		return Result{Confidence: None}
+	}
+	best := cands[0]
+	var conflicts []Reason
+	if w.idConflict {
+		conflicts = append(conflicts, ReasonIDConflict)
+	}
+	var claimed []tmdb.Kind
+	switch w.q.Claimed {
+	case analyse.Film:
+		claimed = append(claimed, tmdb.Movie)
+	case analyse.Show:
+		claimed = append(claimed, tmdb.TV)
+	}
+	for _, id := range w.q.IDs {
+		if id.TMDBKind != "" && !slices.Contains(claimed, id.TMDBKind) {
+			claimed = append(claimed, id.TMDBKind)
+		}
+	}
+	if len(claimed) > 0 && !slices.Contains(claimed, best.Kind) || len(claimed) > 1 {
+		conflicts = append(conflicts, ReasonKindConflict)
+	}
+	// An ID alone doesn't make a title sure against a name and a length
+	// that both say otherwise.
+	if best.byID && len(w.names) > 0 && best.nameSim < nameConflictSim {
+		if slices.ContainsFunc(best.Why, func(why string) bool { return why == "runtime off" || why == "lengths off" }) {
+			conflicts = append(conflicts, ReasonNameConflict)
+		}
+	}
+	return decide(cands, conflicts...)
+}
+
+// decide takes the best candidate and says how sure it is: never sure
+// with conflicts, which come first among the reasons.
+func decide(cands []Candidate, conflicts ...Reason) Result {
 	if len(cands) == 0 {
 		return Result{Confidence: None}
 	}
 	best := cands[0]
 	res := Result{Best: &best, Confidence: Check, All: cands}
-	margin := best.Score // over nothing
+	score := best.Score - best.hint // a hint never makes a match sure
+	margin := score                 // over nothing
 	if len(cands) > 1 {
-		margin = best.Score - cands[1].Score
+		margin = score - cands[1].Score
 	}
-	if (best.Score >= sureScore && margin >= sureMargin || best.Score >= nameScore && margin >= wideMargin) && !doubtful(best, cands[1:]) {
+	if (score >= sureScore && margin >= sureMargin || score >= nameScore && margin >= wideMargin) && !doubtful(best, cands[1:]) && len(conflicts) == 0 {
 		res.Confidence = Sure
 		return res
 	}
@@ -646,13 +780,13 @@ func decide(cands []Candidate) Result {
 			res.Others = append(res.Others, c)
 		}
 	}
-	res.Reasons = reasons(best, len(res.Others) > 0)
+	res.Reasons = append(conflicts, reasons(best, len(res.Others) > 0, len(conflicts) > 0)...)
 	return res
 }
 
 // reasons says why best is only to check: from its score's parts, and
 // whether others fit nearly as well.
-func reasons(best Candidate, close bool) []Reason {
+func reasons(best Candidate, close, conflicts bool) []Reason {
 	var out []Reason
 	add := func(r Reason) {
 		if !slices.Contains(out, r) {
@@ -684,7 +818,7 @@ func reasons(best Candidate, close bool) []Reason {
 			add(ReasonEpisodesOver)
 		}
 	}
-	if len(out) == 0 {
+	if len(out) == 0 && !conflicts {
 		add(ReasonClose) // not sure by its margin alone
 	}
 	return out
@@ -844,10 +978,6 @@ func abs(n int) int {
 // .nfo files say (see inside.go).
 func QueryOf(t *analyse.Title) Query {
 	q := Query{Kind: t.Kind, Name: t.Name, Year: t.Year}
-	if id, err := strconv.Atoi(t.IDs.TMDB); err == nil && id > 0 {
-		q.TMDB = id
-	}
-	q.IMDB = t.IDs.IMDB
 	if t.Kind == analyse.Show {
 		q.Episodes = map[int]int{}
 		for _, v := range t.Videos {
@@ -868,6 +998,8 @@ func QueryOf(t *analyse.Title) Query {
 		}
 	}
 	addInside(&q, t)
+	id, _ := strconv.Atoi(t.IDs.TMDB)
+	q.addID(ID{Source: FromPath, TMDB: max(id, 0), IMDB: t.IDs.IMDB})
 	return q
 }
 

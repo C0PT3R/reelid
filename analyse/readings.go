@@ -80,7 +80,7 @@ func (in *input) packs(p *pass) (film, ambiguous map[string]bool) {
 func (in *input) packClaim(dir string, xs []*video) TitleKind {
 	var files []TitleKind
 	for _, x := range xs {
-		if k := fileClaim(x.v.Inside); k != "" {
+		if k := ClaimOf(x.v.Inside); k != "" {
 			files = append(files, k)
 		}
 	}

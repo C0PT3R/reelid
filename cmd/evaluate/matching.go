@@ -211,10 +211,18 @@ func latin(n string) bool {
 	return true
 }
 
+// hintOf is a query's hint, for a key.
+func hintOf(q match.Query) string {
+	if q.Hint == nil {
+		return ""
+	}
+	return fmt.Sprintf("%s/%d", q.Hint.Kind, q.Hint.ID)
+}
+
 // match matches a query, once per query over all runs.
 func (m *matcher) match(ctx context.Context, q match.Query) (match.Result, error) {
-	key := fmt.Sprintf("%s|%s|%d|%v|%d|%s|%s|%v|%v|%v", q.Kind, analyse.Key(q.Name), q.Year, q.Episodes,
-		q.TMDB, q.TMDBKind, q.IMDB, q.Tagged, q.Runtime, q.Lengths)
+	key := fmt.Sprintf("%s|%s|%d|%v|%v|%s|%v|%v|%v|%v", q.Kind, analyse.Key(q.Name), q.Year, q.Episodes,
+		q.IDs, q.Claimed, q.Tagged, q.Runtime, q.Lengths, hintOf(q))
 	m.mu.Lock()
 	res, ok := m.matches[key]
 	m.mu.Unlock()

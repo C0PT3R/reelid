@@ -277,8 +277,8 @@ func TestMatchInside(t *testing.T) {
 	}{
 		{"same name, no year: the length", Query{Kind: analyse.Film, Name: "Glass Orchard", Runtime: 96 * 60}, 21},
 		{"same name, no year: the tag's year", Query{Kind: analyse.Film, Name: "Glass Orchard", Tagged: []Named{{"Glass Orchard", 1987}}}, 21},
-		{"a name no search finds, by its tagged ID", Query{Kind: analyse.Film, Name: "Unlisted Picture", TMDB: 23, TMDBKind: tmdb.Movie}, 23},
-		{"by its IMDb ID", Query{Kind: analyse.Film, Name: "Glass Orchard", IMDB: "tt0000021"}, 21},
+		{"a name no search finds, by its tagged ID", Query{Kind: analyse.Film, Name: "Unlisted Picture", IDs: []ID{{Source: FromFile, TMDB: 23, TMDBKind: tmdb.Movie}}}, 23},
+		{"by its IMDb ID", Query{Kind: analyse.Film, Name: "Glass Orchard", IDs: []ID{{Source: FromPath, IMDB: "tt0000021"}}}, 21},
 		{"a wrong tag loses to the paths' name and year", Query{Kind: analyse.Film, Name: "Glass Orchard", Year: 2016, Tagged: []Named{{"Harbor Lights", 1999}}}, 25},
 		{"series of one name, by episodes' lengths", Query{Kind: analyse.Show, Name: "Harbor Lights", Episodes: map[int]int{1: 3}, Lengths: short}, 32},
 	}
@@ -297,7 +297,7 @@ func TestMatchInside(t *testing.T) {
 
 func TestQueryOfInside(t *testing.T) {
 	files := map[string]inside.File{
-		"a": {Duration: 1400, Title: "Harbor.Lights.S01E01.720p.WEB-GRP", Language: "en", TMDB: 32, TMDBKind: "tv"},
+		"a": {Duration: 1400, Title: "Harbor.Lights.S01E01.720p.WEB-GRP", Language: "en", TMDB: 32, TMDBKind: "tv", Kind: "series"},
 		"b": {Duration: 1450, Title: "The Second One", Language: "en"},
 		"c": {Duration: 2900, Title: "Harbor.Lights.S01E03E04.720p.WEB-GRP", Language: "en"},
 		"d": {Duration: 1420, Title: "Harbor.Lights.S01E05.720p.WEB-GRP", Language: "fr"},
@@ -308,8 +308,11 @@ func TestQueryOfInside(t *testing.T) {
 		{Path: "c", Season: 1, Episodes: []int{3, 4}, Inside: in("c")}, {Path: "d", Season: 1, Episodes: []int{5}, Inside: in("d")},
 	}}
 	q := QueryOf(title)
-	if q.TMDB != 32 || q.TMDBKind != tmdb.TV {
-		t.Errorf("ID: got %d %q", q.TMDB, q.TMDBKind)
+	if want := []ID{{Source: FromFile, TMDB: 32, TMDBKind: tmdb.TV}}; !slices.Equal(q.IDs, want) {
+		t.Errorf("IDs: got %+v, want %+v", q.IDs, want)
+	}
+	if q.Claimed != analyse.Show {
+		t.Errorf("claimed: got %q, want the series the tagged episode claims", q.Claimed)
 	}
 	if len(q.Tagged) != 1 || q.Tagged[0] != (Named{"Harbor Lights", 0}) {
 		t.Errorf("tagged: got %+v, want the release name most episodes share", q.Tagged)
@@ -319,8 +322,8 @@ func TestQueryOfInside(t *testing.T) {
 	}
 
 	// A film's title tag read as a film's name, though a season's marker
-	// is in it; the .nfo's ID where the paths and tags give none.
-	film := &analyse.Title{Kind: analyse.Film, Name: "Hunting Season 2", Year: 2008, Videos: []*analyse.Video{
+	// is in it; each source's IDs, the strongest first.
+	film := &analyse.Title{Kind: analyse.Film, Name: "Hunting Season 2", Year: 2008, IDs: analyse.IDs{TMDB: "78"}, Videos: []*analyse.Video{
 		{Path: "f", Inside: &inside.File{Duration: 4560, Title: "Hunting Season 2 (2008) MULTI 1080p x265-GRP"},
 			NFO: &analyse.NFO{Path: "f.nfo", NFO: sidecar.NFO{TMDB: 77, TMDBKind: "movie"}}},
 	}}
@@ -328,15 +331,22 @@ func TestQueryOfInside(t *testing.T) {
 	if len(q.Tagged) != 1 || q.Tagged[0] != (Named{"Hunting Season 2", 2008}) || q.Runtime != 4560 {
 		t.Errorf("tagged %+v runtime %v: want the tag's whole name, and the length", q.Tagged, q.Runtime)
 	}
-	if q.TMDB != 77 || q.TMDBKind != tmdb.Movie {
-		t.Errorf("ID: got %d %q, want the .nfo's", q.TMDB, q.TMDBKind)
+	if want := []ID{{Source: FromNFO, TMDB: 77, TMDBKind: tmdb.Movie}, {Source: FromPath, TMDB: 78}}; !slices.Equal(q.IDs, want) {
+		t.Errorf("IDs: got %+v, want %+v", q.IDs, want)
 	}
 	// An episode's .nfo gives its own IDs, not the series'.
 	show := &analyse.Title{Kind: analyse.Show, Name: "Harbor Lights", Videos: []*analyse.Video{
 		{Path: "e", Season: 1, Episodes: []int{1}, NFO: &analyse.NFO{Path: "e.nfo", NFO: sidecar.NFO{OfEpisode: true, TMDB: 901}}},
 	}}
-	if q := QueryOf(show); q.TMDB != 0 {
-		t.Errorf("ID: got %d from an episode's .nfo", q.TMDB)
+	if q := QueryOf(show); q.IDs != nil {
+		t.Errorf("IDs: got %+v from an episode's .nfo", q.IDs)
+	}
+	// A season read from a folder's name alone: its videos' usual length.
+	pack := &analyse.Title{Kind: analyse.Show, Name: "Hunting", Videos: []*analyse.Video{
+		{Path: "p", Season: 2, Inside: &inside.File{Duration: 4560}},
+	}}
+	if q := QueryOf(pack); q.Runtime != 4560 {
+		t.Errorf("runtime: got %v, want the unnumbered video's", q.Runtime)
 	}
 }
 
@@ -497,5 +507,71 @@ func TestEpisodeNamesSettle(t *testing.T) {
 	}
 	if r.Best == nil || r.Best.ID != 502 || !slices.Contains(r.Best.Why, "episode names") {
 		t.Errorf("best: %+v", r.Best)
+	}
+}
+
+// sourcesLibrary is a made-up TMDB where one number is a film's ID and a
+// series' too, and two films share a name.
+func sourcesLibrary() *fake {
+	a := film(13, "Hunting Season 2", 2008, 10)
+	a.Runtime = 76
+	b := series(13, "Ledger Saber", 1955, 2, 3) // the same number, as a series
+	b.Runtime = 25
+	c := film(14, "Paper Comet", 2011, 20)
+	c.Runtime = 101
+	d := film(15, "Paper Comet", 2011, 19) // a namesake of the same year
+	d.Runtime = 98
+	e := film(16, "Brass Meadow", 1999, 5)
+	e.Runtime = 120
+	return &fake{titles: []tmdb.Details{a, b, c, d, e}}
+}
+
+func TestSourcesWeighed(t *testing.T) {
+	path := func(id int) []ID { return []ID{{Source: FromPath, TMDB: id}} }
+	tests := []struct {
+		name    string
+		q       Query
+		id      int
+		kind    tmdb.Kind
+		conf    Confidence
+		reasons []Reason
+	}{
+		{"an ID without a kind, looked up in both: the film's name and length win over the series reading",
+			Query{Kind: analyse.Show, Name: "Hunting", Episodes: map[int]int{2: 0}, IDs: path(13), Runtime: 76 * 60},
+			13, tmdb.Movie, Sure, nil},
+		{"the film reading, sure",
+			Query{Kind: analyse.Film, Name: "Hunting Season 2", Year: 2008, IDs: path(13), Runtime: 76 * 60},
+			13, tmdb.Movie, Sure, nil},
+		{"two sources, two titles",
+			Query{Kind: analyse.Film, Name: "Paper Comet", Year: 2011, IDs: []ID{{Source: FromFile, TMDB: 14, TMDBKind: tmdb.Movie}, {Source: FromPath, TMDB: 15}}},
+			14, tmdb.Movie, Check, []Reason{ReasonIDConflict}},
+		{"the files claim a series, the match is a film",
+			Query{Kind: analyse.Film, Name: "Brass Meadow", Year: 1999, Claimed: analyse.Show},
+			16, tmdb.Movie, Check, []Reason{ReasonKindConflict}},
+		{"an ID alone, against the name and the length",
+			Query{Kind: analyse.Film, Name: "Copper Dawn", Year: 1999, IDs: []ID{{Source: FromFile, TMDB: 16, TMDBKind: tmdb.Movie}}, Runtime: 80 * 60},
+			16, tmdb.Movie, Check, []Reason{ReasonNameConflict}},
+		{"a hint breaks a near tie, and isn't sure",
+			Query{Kind: analyse.Film, Name: "Paper Comet", Year: 2011, Hint: &Hint{Kind: tmdb.Movie, ID: 15}},
+			15, tmdb.Movie, Check, nil},
+		{"a hint is not looked up as the other kind",
+			Query{Kind: analyse.Film, Name: "Brass Meadow", Year: 1999, Hint: &Hint{Kind: tmdb.TV, ID: 16}},
+			16, tmdb.Movie, Sure, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			res, err := Match(context.Background(), sourcesLibrary(), tt.q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Best == nil || res.Best.ID != tt.id || res.Best.Kind != tt.kind || res.Confidence != tt.conf {
+				t.Fatalf("got %+v (%s %v), want %s %d (%s)", res.Best, res.Confidence, res.Reasons, tt.kind, tt.id, tt.conf)
+			}
+			for _, r := range tt.reasons {
+				if !slices.Contains(res.Reasons, r) {
+					t.Errorf("reasons %v, want %s among them", res.Reasons, r)
+				}
+			}
+		})
 	}
 }

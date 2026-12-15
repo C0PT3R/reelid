@@ -27,6 +27,12 @@ const (
 	// what the paths say; but with a year, or over a name that is only
 	// near, it wins.
 	idScore = 40
+	// nameConflictSim: a title an ID names whose names are less alike
+	// than this to the files' name disagrees with it.
+	nameConflictSim = 0.5
+	// hintScore is for the title a caller's hint names: enough to break
+	// a near tie, never to make a match sure.
+	hintScore = 5
 	// tagWeight is how much a name from the title or show tag counts
 	// beside the paths' name: clearly less, since a tag may be another
 	// title's (a file re-used, a wrong release name), and a wrong tag must
@@ -86,8 +92,8 @@ type Episode struct{ Season, Number int }
 // from 0 to 30+ chapters, episodes too).
 
 // addInside adds to q what the title's files say of themselves
-// (Video.Inside), and what its .nfo files say. IDs the paths gave are
-// kept over the tags', and the tags' over the .nfo files'.
+// (Video.Inside), and what its .nfo files say: their IDs (before the
+// paths'), the kind the files claim, their names and lengths.
 func addInside(q *Query, t *analyse.Title) {
 	var files []inside.File
 	var videos []*analyse.Video
@@ -98,17 +104,17 @@ func addInside(q *Query, t *analyse.Title) {
 		}
 	}
 
-	// IDs: the one most files give, when no file gives another.
-	if q.TMDB == 0 {
-		ids := agreed(files, func(f inside.File) (kid, bool) { return kid{f.TMDBKind, f.TMDB}, f.TMDB > 0 })
-		if ids.id > 0 {
-			q.TMDB, q.TMDBKind = ids.id, tmdb.Kind(ids.kind)
-		}
-	}
-	if q.IMDB == "" {
-		q.IMDB = agreed(files, func(f inside.File) (string, bool) { return f.IMDB, f.IMDB != "" })
-	}
+	// IDs: the ones most files give, when few give others.
+	ids := agreed(files, func(f inside.File) (kid, bool) { return kid{f.TMDBKind, f.TMDB}, f.TMDB > 0 })
+	imdb := agreed(files, func(f inside.File) (string, bool) { return f.IMDB, f.IMDB != "" })
+	q.addID(ID{Source: FromFile, TMDB: ids.id, TMDBKind: tmdb.Kind(ids.kind), IMDB: imdb})
 	addNFOs(q, t)
+
+	// The kind: when every video that claims one claims the same.
+	q.Claimed = agreedAll(t.Videos, func(v *analyse.Video) (analyse.TitleKind, bool) {
+		k := analyse.ClaimOf(v.Inside)
+		return k, k != ""
+	})
 
 	// Names: the show tag's, and the title tag's read as a release name,
 	// as the title's kind reads it. A series' title tags are often its
@@ -127,7 +133,20 @@ func addInside(q *Query, t *analyse.Title) {
 	}
 
 	// Lengths: a film's whole video (not a part); an episode's file when
-	// it is one episode.
+	// it is one episode; a series' usual video, when none is numbered.
+	numbered := slices.ContainsFunc(t.Videos, func(v *analyse.Video) bool { return len(v.Episodes) > 0 })
+	if t.Kind == analyse.Show && !numbered {
+		var lengths []float64
+		for _, f := range files {
+			if f.Duration > 0 {
+				lengths = append(lengths, f.Duration)
+			}
+		}
+		if len(lengths) > 0 {
+			slices.Sort(lengths)
+			q.Runtime = lengths[len(lengths)/2]
+		}
+	}
 	for i, f := range files {
 		v := videos[i]
 		if f.Duration <= 0 {
@@ -151,9 +170,18 @@ type kid struct {
 	id   int
 }
 
+// addID adds a source's IDs, when it gives any.
+func (q *Query) addID(id ID) {
+	if id.TMDB > 0 || id.IMDB != "" {
+		if id.TMDB == 0 {
+			id.TMDBKind = ""
+		}
+		q.IDs = append(q.IDs, id)
+	}
+}
+
 // addNFOs adds the IDs the title's .nfo files give (its videos' and its
-// own, an episode's aside: its IDs are the episode's), where the paths
-// and tags gave none.
+// own, an episode's aside: its IDs are the episode's).
 func addNFOs(q *Query, t *analyse.Title) {
 	var nfos []analyse.NFO
 	for _, v := range t.Videos {
@@ -163,15 +191,9 @@ func addNFOs(q *Query, t *analyse.Title) {
 	}
 	nfos = append(nfos, t.NFOs...)
 	nfos = slices.DeleteFunc(nfos, func(n analyse.NFO) bool { return n.OfEpisode })
-	if q.TMDB == 0 {
-		ids := agreed(nfos, func(n analyse.NFO) (kid, bool) { return kid{n.TMDBKind, n.TMDB}, n.TMDB > 0 })
-		if ids.id > 0 {
-			q.TMDB, q.TMDBKind = ids.id, tmdb.Kind(ids.kind)
-		}
-	}
-	if q.IMDB == "" {
-		q.IMDB = agreed(nfos, func(n analyse.NFO) (string, bool) { return n.IMDB, n.IMDB != "" })
-	}
+	ids := agreed(nfos, func(n analyse.NFO) (kid, bool) { return kid{n.TMDBKind, n.TMDB}, n.TMDB > 0 })
+	imdb := agreed(nfos, func(n analyse.NFO) (string, bool) { return n.IMDB, n.IMDB != "" })
+	q.addID(ID{Source: FromNFO, TMDB: ids.id, TMDBKind: tmdb.Kind(ids.kind), IMDB: imdb})
 }
 
 // tagName is a tag's name as a title of kind reads it: a film the whole
@@ -203,6 +225,17 @@ func agreed[F any, T comparable](items []F, value func(F) (T, bool)) T {
 	return v
 }
 
+// agreedAll is the value every item giving one gives; the zero value
+// otherwise.
+func agreedAll[F any, T comparable](items []F, value func(F) (T, bool)) T {
+	v, share := commonest(items, value)
+	if share < 1 {
+		var zero T
+		return zero
+	}
+	return v
+}
+
 // commonest is the value most items give, and the share of the items
 // giving one that give it (0 when none does).
 func commonest[F any, T comparable](items []F, value func(F) (T, bool)) (T, float64) {
@@ -226,56 +259,106 @@ func commonest[F any, T comparable](items []F, value func(F) (T, bool)) (T, floa
 	return best, float64(counts[best]) / float64(n)
 }
 
-// embedded finds the title the query's IDs name: by its TMDB ID (of the
-// kind the tags say, or else the paths'), or by its IMDb ID. When both
-// are given and name two titles, neither counts. nil for none.
-func embedded(ctx context.Context, src tmdb.Source, q Query) (*tmdb.Details, error) {
-	var byTMDB, byIMDb *tmdb.Found
-	if q.TMDB > 0 {
-		for _, kind := range kindsFor(q.TMDBKind, q.Kind) {
-			d, err := src.Details(ctx, kind, q.TMDB)
-			if errors.Is(err, tmdb.ErrNotFound) {
-				continue
-			}
-			if err != nil {
-				return nil, err
-			}
-			byTMDB = &d.Found
-			break
-		}
-	}
-	if q.IMDB != "" {
-		found, err := src.FindIMDb(ctx, q.IMDB)
-		if err != nil && !errors.Is(err, tmdb.ErrNotFound) {
-			return nil, err
-		}
-		for _, kind := range kindsFor("", q.Kind) {
-			if i := slices.IndexFunc(found, func(f tmdb.Found) bool { return f.Kind == kind }); i >= 0 {
-				byIMDb = &found[i]
-				break
+// lookIDs finds the titles the query's IDs name, each source's in
+// turn: by its TMDB ID (in the kind the source says, or else in both
+// kinds, the paths' first), and by its IMDb ID. A source's TMDB and
+// IMDb IDs that name different titles, or two sources that name
+// different titles, are a conflict: every title named is weighed, and
+// the match is to check.
+func (w *weighing) lookIDs(ctx context.Context, src tmdb.Source) error {
+	same := func(a, b *tmdb.Details) bool { return a.ID == b.ID && a.Kind == b.Kind }
+	var sources [][]*tmdb.Details
+	for _, id := range w.q.IDs {
+		var byTMDB, byIMDb []*tmdb.Details
+		if id.TMDB > 0 {
+			for _, kind := range kindsFor(id.TMDBKind, w.q.Kind) {
+				d, err := src.Details(ctx, kind, id.TMDB)
+				if errors.Is(err, tmdb.ErrNotFound) {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				byTMDB = append(byTMDB, d)
 			}
 		}
+		if id.IMDB != "" {
+			found, err := src.FindIMDb(ctx, id.IMDB)
+			if err != nil && !errors.Is(err, tmdb.ErrNotFound) {
+				return err
+			}
+			for _, kind := range kindsFor("", w.q.Kind) {
+				for _, f := range found {
+					if f.Kind != kind {
+						continue
+					}
+					d, err := src.Details(ctx, f.Kind, f.ID)
+					if errors.Is(err, tmdb.ErrNotFound) {
+						continue
+					}
+					if err != nil {
+						return err
+					}
+					byIMDb = append(byIMDb, d)
+				}
+			}
+		}
+		named := byTMDB
+		switch {
+		case len(byTMDB) == 0:
+			named = byIMDb
+		case len(byIMDb) > 0:
+			both := slices.DeleteFunc(slices.Clone(byTMDB), func(d *tmdb.Details) bool {
+				return !slices.ContainsFunc(byIMDb, func(o *tmdb.Details) bool { return same(d, o) })
+			})
+			if len(both) == 0 {
+				w.idConflict = true
+				named = append(slices.Clone(byTMDB), byIMDb...)
+			} else {
+				named = both
+			}
+		}
+		if len(named) > 0 {
+			sources = append(sources, named)
+		}
 	}
-	var f *tmdb.Found
-	switch {
-	case byTMDB != nil && byIMDb != nil && (byTMDB.ID != byIMDb.ID || byTMDB.Kind != byIMDb.Kind):
-		return nil, nil // the tags disagree
-	case byTMDB != nil:
-		f = byTMDB
-	case byIMDb != nil:
-		f = byIMDb
-	default:
-		return nil, nil
+	for i, a := range sources {
+		for _, b := range sources[:i] {
+			if !slices.ContainsFunc(a, func(d *tmdb.Details) bool {
+				return slices.ContainsFunc(b, func(o *tmdb.Details) bool { return same(d, o) })
+			}) {
+				w.idConflict = true
+			}
+		}
+		for _, d := range a {
+			if !slices.ContainsFunc(w.ids, func(o *tmdb.Details) bool { return same(d, o) }) {
+				w.ids = append(w.ids, d)
+			}
+		}
 	}
-	return src.Details(ctx, f.Kind, f.ID)
+	return nil
 }
 
-// kindsFor are the kinds to look an ID up in: the tag's, or the paths'
-// first and then the other.
-func kindsFor(tag tmdb.Kind, paths analyse.TitleKind) []tmdb.Kind {
+// lookHint finds the title the caller's hint names, in its kind only.
+func (w *weighing) lookHint(ctx context.Context, src tmdb.Source) error {
+	h := w.q.Hint
+	if h == nil || h.ID <= 0 || h.Kind != tmdb.Movie && h.Kind != tmdb.TV {
+		return nil
+	}
+	d, err := src.Details(ctx, h.Kind, h.ID)
+	if errors.Is(err, tmdb.ErrNotFound) {
+		return nil
+	}
+	w.hint = d
+	return err
+}
+
+// kindsFor are the kinds to look an ID up in: the source's, or both, the
+// paths' first.
+func kindsFor(said tmdb.Kind, paths analyse.TitleKind) []tmdb.Kind {
 	switch {
-	case tag == tmdb.Movie || tag == tmdb.TV:
-		return []tmdb.Kind{tag}
+	case said == tmdb.Movie || said == tmdb.TV:
+		return []tmdb.Kind{said}
 	case paths == analyse.Show:
 		return []tmdb.Kind{tmdb.TV, tmdb.Movie}
 	default:

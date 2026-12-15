@@ -17,10 +17,10 @@ import (
 // right every time (1,386 episodes, 23 films); a show tag alone was
 // wrong on the one film that carried one, so it claims nothing.
 
-// fileClaim is the kind a video's tags claim clearly: a film (an MP4
+// ClaimOf is the kind a video's tags claim clearly: a film (an MP4
 // film's media type, a film's ID), or an episode by its season or
 // episode tags or its series' TMDB ID; "" for none.
-func fileClaim(f *inside.File) TitleKind {
+func ClaimOf(f *inside.File) TitleKind {
 	switch {
 	case f == nil:
 		return ""
@@ -48,7 +48,7 @@ func nfoClaim(n *NFO) TitleKind {
 // claim is what a video's evidence says it is: its file's claim, else
 // its .nfo's.
 func (x *video) claim() TitleKind {
-	if k := fileClaim(x.v.Inside); k != "" {
+	if k := ClaimOf(x.v.Inside); k != "" {
 		return k
 	}
 	return nfoClaim(x.v.NFO)

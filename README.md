@@ -87,7 +87,8 @@ for _, t := range res.Titles {
   (`Entry.Inside`, an .nfo's `Entry.Data`). A pure function: nothing
   opened, nothing asked. Names read two ways keep both readings
   (`Result.Ambiguous`).
-- `match`: the TMDB match (`Match`, with what the files say), the reading
+- `match`: the TMDB match (`Match`, with what the files say, each
+  source's IDs, and a caller's `Hint`), the reading
   that fits best (`Pick`), which TMDB episodes each video is (`Places`:
   their IDs, and their place in TMDB's default order).
 - `tmdb`: TMDB's API behind a disk cache and a rate limit.

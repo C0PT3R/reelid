@@ -76,7 +76,11 @@ only near the paths'); otherwise **to check**, with the close candidates
 beside it and its **reasons** (`Result.Reasons`, a closed list):
 `weak` (nothing fits clearly), `close` (others nearly as well),
 `name-near`, `year-off`, `other-kind`, `runtime-off`, `lengths-off`,
-`seasons-misfit`, `episodes-over`.
+`seasons-misfit`, `episodes-over`; and the sources' conflicts, which
+keep a match to check however well it scores: `id-conflict` (the IDs
+name different titles), `kind-conflict` (the files or an ID say one
+kind, the match is the other), `name-conflict` (the title an ID names
+is named otherwise than the files, and its length disagrees too).
 
 TMDB is a free service, so the client (`tmdb/`) is careful with it:
 
