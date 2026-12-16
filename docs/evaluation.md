@@ -21,6 +21,7 @@ analyses each damaged library and checks every field against the truth:
 | `separators`, `case` | dots, underscores or hyphens for spaces; lower or upper case |
 | `year-removed`, `year-written` | years gone, or written `[2002]`, ` 2002`, `.2002` |
 | `season-renamed`, `season-removed` | `S01`, `Saison 1`, `season1`…; or no season folders |
+| `numbered` | no season folders, and a one-season series' episodes named by their numbers alone: `Show - 05 - Name` (the season unsaid is right) |
 | `flat`, `flat-in-one-folder` | every file in the library's folder, or in one folder below it |
 | `notation`, `anime-names`, `bare-episodes` | other episode notations; `[GRP] Show - 05 [1080p]`; `S01E02.mkv` |
 | `nest-release`, `nest-group` | a release folder below the title's; a folder of several titles above it |

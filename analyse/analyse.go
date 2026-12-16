@@ -286,6 +286,7 @@ func (in *input) run(plain map[string]bool) *pass {
 		x.v.Inside = e.Inside
 		videos = append(videos, x)
 	}
+	numberedRuns(videos)
 	nfos := pairVideoNFOs(in.nfos, videos)
 
 	findTitleFolders(videos)

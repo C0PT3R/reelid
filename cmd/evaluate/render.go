@@ -38,6 +38,7 @@ type style struct {
 	bareEpisodes   bool // episodes' files named by their numbers only ("S01E02.mkv")
 	oneFolder      bool // with flat: every file in one folder below the library's, not in it
 	anime          bool // episodes named as anime releases: "[GRP] Show - 05 [1080p]"
+	numbered       bool // a one-season series' episodes named by their numbers only: "Show - 05 - Name" (with noSeason)
 	mixed          bool // films and series analysed as one library
 	translated     bool // titles named by one of their TMDB translations or alternative titles (stage 2)
 	idsWrong       bool // ID tags of another title of the same kind
@@ -225,6 +226,13 @@ func videoBase(v *file, s style, name, show, epName, tkey string) string {
 			return base + v.version
 		}
 		return base + " " + v.quality
+	}
+	if s.numbered && oneSeason(t) {
+		b := show + " - " + fmt.Sprintf("%02d", v.episodes[0])
+		if epName != "" {
+			b += " - " + epName
+		}
+		return b + " " + v.quality
 	}
 	notation := episodeNotation(s, v, strconv.Itoa(v.index))
 	if s.bareEpisodes {
@@ -477,4 +485,19 @@ func extraNames(f *file, s style, name, tkey string) (string, string) {
 		"extra":             {"Extras", "extras", "EXTRAS", "Extra", "Bonus Features", "Bonus", "Extras & Bonus"},
 	}[f.extra]
 	return folders[s.pick(strconv.Itoa(f.index)+"folder", len(folders))], f.extraName
+}
+
+// oneSeason says whether a series' videos are all one-episode files of
+// its first season: the numbered damage names them by their numbers
+// alone, which say the episode in no other series.
+func oneSeason(t *title) bool {
+	if t.lib != "Series" {
+		return false
+	}
+	for _, v := range t.videos {
+		if v.season != 1 || len(v.episodes) != 1 {
+			return false
+		}
+	}
+	return true
 }

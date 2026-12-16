@@ -285,7 +285,9 @@ func scoreVideo(r *run, f *file, p string, w found, ok bool, members map[*analys
 		check(fYear, at.Year == t.year, noneOr(yearText(at.Year), "none", "other"), strconv.Itoa(at.Year))
 	}
 	if t.lib == "Series" {
-		check(fSeason, w.video.Season == f.season, noneOr(seasonText(w.video.Season), "none", "other"), strconv.Itoa(w.video.Season))
+		// A numbered file says no season: unsaid (-1) is right.
+		unsaid := r.style.numbered && oneSeason(t) && w.video.Season == -1
+		check(fSeason, w.video.Season == f.season || unsaid, noneOr(seasonText(w.video.Season), "none", "other"), strconv.Itoa(w.video.Season))
 		epHow := "other"
 		if len(w.video.Episodes) == 0 {
 			epHow = "none"

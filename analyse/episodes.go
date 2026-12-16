@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Episodes: the numbers a file name gives ("S01E02", "1x02", "Season 1
@@ -259,4 +260,111 @@ func seasonFolder(name string) (int, bool) {
 		}
 	}
 	return 0, false
+}
+
+// A run of numbered files: "Show - 05 - Name", "Show 05", "05 - Name".
+var (
+	runDashed   = regexp.MustCompile(`^(.*?\S) - (\d{1,3})(?:[- \[(]|$)`)
+	runTrailing = regexp.MustCompile(`^(.*?\S)[ ._](0\d|\d{3})(?:[ ._\[(-]|$)`)
+	runLeading  = regexp.MustCompile(`^(0\d|\d{3})(?:[ ._-]|$)`)
+	yearIn      = regexp.MustCompile(`(?:^|\D)(?:19|20)\d\d(?:\D|$)`)
+	// site is a web site's name before a release's ("www.Example.org - ").
+	site = regexp.MustCompile(`(?i)(?:^|[^a-z])www\.|\.(?:com|org|net|to|cc|io)\b`)
+	// numberAfterName is a number after a name and " - ", before an
+	// episode's marker ("Show - 01 - Episode 1").
+	numberAfterName = regexp.MustCompile(`^(.*\S) - \d{1,3}$`)
+)
+
+// numberedRuns reads as episodes the files outside season folders that
+// write no episode marker but are a run of one name and a number: two or
+// more videos of one folder, named alike but for their numbers, all
+// different ("Show - 01", "Show - 02"; "01 - Pilot", "02 - Name"). Their
+// season is unsaid (-1), as for "Episode 2" outside a season folder. A
+// number must be written as an episode's, after " - " or with its
+// leading zero: "Saga 2" and "Saga 3" are sequels; and no year may
+// follow a number written without it ("Saga - 2 (2005)" is a film's).
+// A number after a name and " - ", before an episode's own marker, is
+// left out of the show's name ("Show - 01 - Episode 1").
+func numberedRuns(videos []*video) {
+	type run struct {
+		xs   []*video
+		nums []int
+		at   [][2]int // the number's place in each base
+	}
+	runs := map[[2]string]*run{}
+	var order [][2]string
+	for _, x := range videos {
+		if x.episode && !x.inSeason && x.marked {
+			if m := numberAfterName.FindStringSubmatch(x.file.name); m != nil {
+				x.file.name = m[1]
+				x.own.name = m[1]
+			}
+		}
+		if x.episode || x.inSeason || x.v.Extra != "" {
+			continue
+		}
+		prefix, at, n, ok := runNumber(x.base)
+		if !ok || site.MatchString(prefix) {
+			continue
+		}
+		if padded := at[1]-at[0] >= 2; !padded && yearIn.MatchString(x.base[at[1]:]) {
+			continue
+		}
+		k := [2]string{x.dir, Key(prefix)}
+		r := runs[k]
+		if r == nil {
+			r = &run{}
+			runs[k] = r
+			order = append(order, k)
+		}
+		r.xs, r.nums, r.at = append(r.xs, x), append(r.nums, n), append(r.at, at)
+	}
+	for _, k := range order {
+		r := runs[k]
+		seen := map[int]bool{}
+		for _, n := range r.nums {
+			seen[n] = true
+		}
+		if len(r.xs) < 2 || len(seen) < len(r.xs) {
+			continue
+		}
+		for i, x := range r.xs {
+			at := r.at[i]
+			x.episode = true
+			x.v.Season = -1
+			x.v.Episodes = []int{r.nums[i]}
+			if k[1] != "" {
+				x.file = parseName(x.base[:at[0]])
+			} else {
+				x.file = named{} // named by its folder
+			}
+			tail := x.base[at[1]:]
+			x.v.Version = strings.Trim(tail[releaseStart(tail):], " -._()[]")
+			x.v.Name = episodeName(tail)
+			x.own = x.file
+		}
+	}
+}
+
+// runNumber finds a run's number in a file's name: the name before it,
+// the number's place, and the number.
+func runNumber(base string) (string, [2]int, int, bool) {
+	for _, re := range []*regexp.Regexp{runDashed, runTrailing, runLeading} {
+		m := re.FindStringSubmatchIndex(base)
+		if m == nil {
+			continue
+		}
+		g := 2 // the number's group
+		prefix := ""
+		if re != runLeading {
+			g, prefix = 4, base[m[2]:m[3]]
+		}
+		// "Site.12.Years.a.Name": a number that starts a dotted name.
+		if end := m[g+1]; end+1 < len(base) && base[end] == '.' && unicode.IsLetter(rune(base[end+1])) {
+			continue
+		}
+		n, _ := strconv.Atoi(base[m[g]:m[g+1]])
+		return prefix, [2]int{m[g], m[g+1]}, n, true
+	}
+	return "", [2]int{}, 0, false
 }

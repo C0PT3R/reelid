@@ -42,6 +42,7 @@ var damages = []style{
 	{name: "year-removed", noYear: true},
 	{name: "season-renamed", seasonRenamed: true},
 	{name: "season-removed", noSeason: true},
+	{name: "numbered", noSeason: true, numbered: true},
 	{name: "flat", flat: true},
 	{name: "notation", notation: true},
 	{name: "nest-release", nestRelease: true},

@@ -61,6 +61,11 @@ For every video of a library it says:
   `Show - Saison 2`, `Show S-01 MULTi`; a season pack in a folder of
   other titles, as downloads are, is its own title, named by the pack);
   in a pack, a number right after the show's name (`Show 783 MULTi`);
+  outside season folders, a **run of numbered files**: two or more
+  videos of one folder named alike but for their numbers (`Show - 01`,
+  `Show - 02`; `01 - Pilot`, `02 - Name`; `Show 01 1080p`), the season
+  unsaid; a number written as a sequel's (`Saga 2`, `Saga 3`, or `Saga -
+  2 (2005)` with a year) stays a film's;
   the **episode's name** as the file writes it after the numbers, and an
   absolute number written before them (`0749 Show S18E03`);
 - which files are **versions** of one title (same title folder, another

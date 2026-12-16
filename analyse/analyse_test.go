@@ -5,6 +5,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -473,5 +474,60 @@ func TestIsVideo(t *testing.T) {
 	}
 	if l := VideoExtensions(); len(l) != len(videoExtensions) || !slices.IsSorted(l) {
 		t.Errorf("VideoExtensions() = %v", l)
+	}
+}
+
+// A series' episodes in its folder, with no season folder, named by a
+// run of numbers; and the namings that are films' (sequels, years, one
+// file alone).
+func TestNumberedRuns(t *testing.T) {
+	res := analyseTitles(t,
+		"Lantern Bay/Lantern Bay - 01.mkv",
+		"Lantern Bay/Lantern Bay - 02 - The Storm.mkv",
+		"Quiet Harbor/01 - Pilot.mkv",
+		"Quiet Harbor/02 - Tide.mkv",
+		"downloads/Amber Rail 01 1080p.mkv",
+		"downloads/Amber Rail 02 1080p.mkv",
+		"downloads/Copper Sky - 01.mkv",
+		"Brass Kite/Brass Kite 2.mkv",
+		"Brass Kite/Brass Kite 3.mkv",
+		"Teal Saga/Teal Saga - 2 (2005).mkv",
+		"Teal Saga/Teal Saga - 3 (2007).mkv",
+		"Amber Years/Amber Years - 01 - 2015 1080p.mkv",
+		"Amber Years/Amber Years - 02 - 2016 1080p.mkv",
+		"Rust Moon/Rust Moon - 01 - Episode 1 1080p.mkv",
+		"Rust Moon/Rust Moon - 02 - Episode 2 1080p.mkv",
+		"dl/www.Example.org - 12.Bright.Days.1080p.mkv",
+		"dl/www.Example.org - 28.Dark.Nights.1080p.mkv",
+	)
+	got := map[string]string{}
+	for _, ti := range res.Titles {
+		var eps []string
+		for _, v := range ti.Videos {
+			eps = append(eps, fmt.Sprint(v.Season, v.Episodes))
+		}
+		got[fmt.Sprintf("%s %s", ti.Kind, ti.Name)] = strings.Join(eps, " ")
+	}
+	want := map[string]string{
+		"series Lantern Bay":   "-1 [1] -1 [2]",
+		"series Quiet Harbor":  "-1 [1] -1 [2]",
+		"series Amber Rail":    "-1 [1] -1 [2]",
+		"film Copper Sky - 01": "0 []",
+		"film Brass Kite 2":    "0 []",
+		"film Brass Kite 3":    "0 []",
+		"film Teal Saga - 2":   "0 []",
+		"film Teal Saga - 3":   "0 []",
+		"series Amber Years":   "-1 [1] -1 [2]",
+		"series Rust Moon":     "-1 [1] -1 [2]",
+		"film 12 Bright Days":  "0 []",
+		"film 28 Dark Nights":  "0 []",
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("titles:\n got %v\nwant %v", got, want)
+	}
+	for _, ti := range res.Titles {
+		if ti.Name == "Lantern Bay" && ti.Videos[1].Name != "The Storm" {
+			t.Errorf("episode name: %q", ti.Videos[1].Name)
+		}
 	}
 }
