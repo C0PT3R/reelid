@@ -3,9 +3,12 @@
 reelid tells you what the video files of a media library are: which film
 or which episode each one is, with its TMDB ID.
 
-It reads the paths first (folder and file names), then, if you give it
-them, what the files say about themselves (length, tags). It's a Go
-library with a small command-line tool, AGPL-3.0-licensed, and independent of
+It looks at the file first: what the video says about itself (its tags,
+its length, an ID it carries), when reelid can probe it with your
+ffmpeg. Then its `.nfo`, then its folder and file names. Names, folders
+and even ID tags can be wrong, so each is weighed rather than trusted,
+and where they disagree the match is left to check. It's a Go library
+with a small command-line tool, AGPL-3.0-licensed, and independent of
 any media server.
 
 ## What it finds
@@ -27,8 +30,12 @@ For each video:
 
 It copes with release names (`Name.2002.1080p.BluRay.x264-GRP`), season
 packs, download folders, missing years, titles in another language, and
-ID tags when they're there (`[tmdbid-4821]`, `{tmdb-4821}`,
-`[imdbid-tt7654321]`).
+names that read two ways (`Name Season 2 (2008)`: a film, or a series'
+second season?), which it reads both ways and lets the files and TMDB
+decide. It uses ID tags when they're there, in the names
+(`[tmdbid-4821]`, `{tmdb-4821}`, `[imdbid-tt7654321]`), in the files'
+own tags, and in `.nfo` files; an ID whose kind isn't said is tried as a
+film and as a series.
 
 ## How well it does
 
@@ -50,7 +57,8 @@ TMDB answers, not Jellyfin itself. How the measuring works:
 
 ## Try it
 
-You need Go and, to match titles, a TMDB API read access token in a file.
+You need Go; to probe the files, ffmpeg (ffprobe beside it); to match
+titles, a TMDB API read access token in a file.
 
 ```sh
 go install github.com/C0PT3R/reelid/cmd/analyse@latest
@@ -58,21 +66,28 @@ go install github.com/C0PT3R/reelid/cmd/analyse@latest
 # list a library: type, size, path
 find /media/films -printf "%y\t%s\t%p\n" > films.tsv
 
-# what the paths say (no network)
+# what the paths and the .nfo files say (no network)
 analyse -root /media/films -summary films.tsv
 
-# matched to TMDB too
-analyse -root /media/films -tmdb-token ~/.config/tmdb-token \
-        -tmdb-cache ~/.cache/reelid-tmdb films.tsv
+# the files probed first, then matched to TMDB
+analyse -root /media/films -ffmpeg /usr/bin/ffmpeg \
+        -tmdb-token ~/.config/tmdb-token -tmdb-cache ~/.cache/reelid-tmdb films.tsv
 ```
 
-It prints JSON: every title, its files, and its match.
+It prints JSON: every title, its files, what each file says of itself,
+and its match. `.nfo` files are read where the listing's paths are found
+under `-root`; with `-ffmpeg`, every video is probed (four at a time, at
+a low priority). `-probes` takes probes made elsewhere instead.
 
 ## Use it from Go
 
 ```go
 entries := []analyse.Entry{{Path: "Heat (1995)/Heat.1995.1080p.mkv", Size: 9_400_000_000}}
-res := analyse.Analyse(entries) // paths only, no network
+var p probe.Prober // ffprobe from PATH
+if r, err := p.Probe(ctx, "/media/films/"+entries[0].Path); err == nil {
+	entries[0].Inside = &r.File // what the file says of itself
+}
+res := analyse.Analyse(entries) // no network
 
 client := tmdb.NewClient(token, cacheDir, 10) // at most 10 requests a second
 for _, t := range res.Titles {
@@ -83,8 +98,9 @@ for _, t := range res.Titles {
 }
 ```
 
-- `analyse`: what the paths say, with what the caller read of the files
-  (`Entry.Inside`, an .nfo's `Entry.Data`). A pure function: nothing
+- `analyse`: film or episode, title, season and episode, versions,
+  extras and subtitles, from what each file says (`Entry.Inside`), then
+  its .nfo (`Entry.Data`), then the paths. A pure function: nothing
   opened, nothing asked. Names read two ways keep both readings
   (`Result.Ambiguous`).
 - `match`: the TMDB match (`Match`, with what the files say, each
@@ -92,7 +108,9 @@ for _, t := range res.Titles {
   that fits best (`Pick`), which TMDB episodes each video is (`Places`:
   their IDs, and their place in TMDB's default order).
 - `tmdb`: TMDB's API behind a disk cache and a rate limit.
-- `inside`: reading ffprobe's JSON.
+- `probe`: running ffprobe on a file, safely (the type sniffed first,
+  one run, bounded); `inside`: reading ffprobe's JSON.
+- `sidecar`: reading .nfo files and artwork names.
 
 reelid has no TMDB key of its own. Pass yours to `tmdb.NewClient`, or
 implement `tmdb.Source` (six methods: search, details, season, find by

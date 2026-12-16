@@ -28,6 +28,8 @@ analyses each damaged library and checks every field against the truth:
 | `punctuation` | colons for ` - `, accents, apostrophes and commas gone, `and` for `&` |
 | `obfuscated-films` | films' files named by a hash |
 | `mixed-library` | films and series analysed as one library |
+| `wrong-folder` | some videos moved into the folder of a title of the other kind (a film among a series' seasons, an episode beside a film); scored on the moved videos, and (`:hosts`) on the titles that took them in |
+| `misleading-names` | scored on the titles whose names read as more than a name (`Name Season 2 (2008)`, a film's name with a season's marker) |
 
 A field is only checked when the damaged path still says it (no year is
 expected once years are removed). Titles a damage makes look the same (two
@@ -40,7 +42,10 @@ go run ./cmd/evaluate -only flat -samples 5    # see what a damage does
 
 It prints the share of right checks per damage and per field (library,
 kind, id, name, year, season, episodes, grouping, all fields of a video,
-subtitle, subtitle language, extra, version), then the commonest failures.
+subtitle, subtitle language, extra, version, and `a-reading`: whether,
+for files read two ways, one reading holds the truth), then the
+commonest failures. With `-probes` (see stage 3), the analysis weighs
+what the files say too.
 
 **The key is private.** The report prints counts, path patterns with the
 names masked (`<Title> (####)/Season #/<Title> - S##E## - <Episode> <Quality>.mkv`)
@@ -59,8 +64,13 @@ titles (written in Latin letters, chosen from the cache). For each title
 of the key tagged with its TMDB ID, it scores whether the ID found is
 right (films, series), and the confidence: how many "sure" were wrong,
 how many "to check" were right, and of the wrong ones, how often the
-truth was listed among those to check. Then the hardest cases, as
-patterns ("same name, no year", "same name, other year (remake,
+truth was listed among those to check. Other runs keep the ID tags:
+right (`ids-kept`), another title's of the same kind (`ids-wrong`), a
+title's of the other kind (`ids-other-kind`); and the `wrong-folder` and
+`misleading` damages above, matched. Files read two ways are matched in
+each reading, and the reading `match.Pick` keeps is scored (the report
+says how often a set was read two ways, and which reading won). Then the
+hardest cases, as patterns ("same name, no year", "same name, other year (remake,
 reboot)", "sequel number", "name not TMDB's"…), never a title.
 
 ```sh
@@ -74,7 +84,9 @@ go run ./cmd/evaluate -stage 2 -offline -only translated \
 
 `-stage 3` reads the probes (`-probes`, JSON lines of `path` and `probe`,
 gzipped or not, read a line at a time) and runs every stage 2 run with
-the files intact, then the main ones with the inside damaged:
+the files intact (the library analysed again with them: what the files
+claim decides kinds and readings as well as matches), then the main ones
+with the inside damaged:
 `tags-stripped` (title, show and ID tags gone), `wrong-title` (every
 file of a title carries the title tags of another title's files),
 `no-durations`. Each title is matched by its paths alone and with its

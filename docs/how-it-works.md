@@ -2,6 +2,45 @@
 
 The details behind the [README](../README.md).
 
+## The file first
+
+Every source says something of a title: its kind, name, year, IDs,
+season and episode, length. reelid weighs them in this order:
+
+1. **The file itself** (`package probe` runs ffprobe, `package inside`
+   reads it): its title, show, season and episode tags, its MP4 media
+   type, TMDB and IMDb IDs in its tags, its length and chapters.
+2. **Its .nfo** (`package sidecar`): a Kodi `movie.nfo`, `tvshow.nfo` or
+   episode .nfo, or any text with a TMDB or IMDb link.
+3. **Its folder and file names**, ID tags included.
+4. **A caller's hint** (a previous match), weakest of all.
+
+None is taken as the truth: a name, a folder and even an ID tag can be
+wrong. The file counts most where it says something clearly; where the
+sources disagree, the match is left **to check** with a reason that says
+so (see below). Files without probes or .nfo files are read from their
+paths alone.
+
+**Film or episode, per video.** A file's own claim comes first: a film
+by its MP4 media type or a film's ID; an episode only by its season or
+episode tags or its series' TMDB ID (a show tag alone says nothing: on
+the measured library, the one file carrying only that was a film). Then
+its .nfo's claim, then the layout. A film's claim doesn't undo episode
+numbers its name writes. A video that says otherwise than its title
+leaves it: a film named by its file, an episode by its show tag. A
+title's own `movie.nfo` or `tvshow.nfo` changes its kind only when none
+of its videos claims anything.
+
+**Names read two ways.** A folder that is a season's only by a marker
+after a name (`Name Season 2 (2008)`, `Name.S02.1080p`, but not
+`Season 2` or `S02`), whose videos write no episode numbers, may be a
+film or a series' season. The files' claims decide, then the .nfo files';
+when nothing does, the library is read both ways (`Result.Ambiguous`),
+each reading matched to TMDB, and the one that fits best is kept
+(`match.Pick`: the most videos in sure matches, then the best scores).
+The same marker in a loose file's name, outside a season's folder, is
+read as part of a film's name.
+
 ## What the paths say (stage 1)
 
 For every video of a library it says:
@@ -52,6 +91,18 @@ are weighed:
 - the **year**: the same, one off (close), or further (against);
 - the **kind**: when the paths said a film and nothing fits, series are
   searched too (and the other way), a little behind;
+- the **IDs**, each source's apart (the file's tags, the .nfo, the
+  names): an ID's title counts much, but less than a name and a year
+  together; an ID whose kind isn't said is looked up as a film and as a
+  series, and each title found is a candidate in its own kind;
+- the **length**: a film's against TMDB's runtime; a season read from a
+  folder's name alone (no video numbered) against the series' usual
+  episode length, only to count against it (a 90-minute film beside
+  25-minute episodes); episodes' lengths against TMDB's, per season;
+- the files' **title and show tags**, as other names, counting less than
+  the paths' (a tag may be another title's);
+- a caller's **hint** (`Query.Hint`): a few points, enough to break a
+  near tie, never counted towards sure;
 - for a **series**, whether the seasons on disk are TMDB's and no episode
   number is beyond TMDB's count (from `tv/{id}`);
 - **popularity** only breaks ties.
