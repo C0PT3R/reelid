@@ -141,8 +141,8 @@ is named otherwise than the files, and its length disagrees too).
 TMDB is a free service, so the client (`tmdb/`) is careful with it:
 
 - every answer (404s too) is kept in a **cache on disk**, one file per
-  request, so a request is made once ever; `-offline` answers from the
-  cache alone;
+  request, so a request is made once ever (the evaluator's `-offline`
+  answers from the cache alone);
 - requests are spaced (at most 10 a second by default, 15 in the
   evaluator, `-rate`), and a 429 pauses them all for as long as TMDB
   asks, with retries that wait longer each time.
@@ -156,8 +156,6 @@ the repository.
 export TMDB_TOKEN_FILE=~/.config/tmdb-token        # a file holding the token, mode 600
 go run ./cmd/analyse -tmdb-cache ~/reelid-private/tmdb-cache -root /media/films films.tsv
 ```
-
-
 
 ## Placing the episodes in TMDB's order
 
